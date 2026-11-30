@@ -67,6 +67,13 @@ def parse_config(raw: dict) -> BotConfig:
                 raise ConfigError(f"strategy.{key} needs exactly 3 values")
             conv[key] = tuple(float(x) for x in conv[key])
     strat = StrategyConfig(**conv)
+    if not isinstance(strat.confirm, bool):
+        raise ConfigError("strategy.confirm must be true or false")
+    if strat.confirm:
+        if min(strat.confirm_fast, strat.confirm_slow, strat.confirm_rsi, strat.confirm_adx_len) < 1 or strat.confirm_long < 0:
+            raise ConfigError("strategy.confirm_* lengths must be positive (confirm_long may be 0 to switch it off)")
+        if strat.confirm_fast >= strat.confirm_slow:
+            raise ConfigError("strategy.confirm_fast must be shorter than confirm_slow")
     if strat.level_mode.upper() not in ("ATR", "PERCENT"):
         raise ConfigError("strategy.level_mode must be 'ATR' or 'Percent'")
 

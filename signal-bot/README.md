@@ -101,6 +101,19 @@ Restart=always
 WantedBy=multi-user.target
 ```
 
+## Optional trend and momentum confirmation
+
+Off by default. With `"confirm": true` under `strategy`, a signal is only posted when the trend and momentum agree with it. A LONG needs the fast EMA (21) above the slow EMA (55), price above the long EMA (200), RSI above 50, +DI above -DI, and ADX at or above 16; a SHORT needs the mirror image. It only ever removes signals, never adds any, and it applies before the repeat protection and the hit-chance statistics, so those follow the filtered signals.
+
+```json
+"strategy": { "confirm": true, "confirm_fast": 21, "confirm_slow": 55, "confirm_long": 200,
+              "confirm_rsi": 14, "confirm_adx_len": 14, "confirm_adx_min": 16 }
+```
+
+`confirm_long: 0` switches the long-EMA check off. The idea comes from the Trend / momentum checks of the open-source Trade Compass Pro [Leo] indicator (MPL 2.0, by Leo-Anderson); this is an independent implementation of standard EMA, RSI and DMI maths, no code copied. That indicator's pullback entry and its BOS markers are not included: the pullback trigger is a different entry method, and BOS markers are already in `algo-structure.pine`.
+
+It filters out counter-trend signals, so expect fewer of them; whether that improves results is not something I have tested. Switch it on in the Pulse Signals indicator first, look at which signals disappear on your coins, and only then turn it on in `config.json`.
+
 ## Estimated hit chance
 
 Each signal ends with `Est. hit chance: 62% / 44% / 33%`: the estimated chance that TP1, TP2 and TP3 are each reached **before the stop**. It blends two things:

@@ -24,6 +24,9 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //  signals for N bars after the previous one. A trade ends at TP3 or at the stop (the stop is checked
 //  first when a bar touches both).
 //
+//  Optional confirmation (off by default): a signal is only taken when the EMA trend, RSI side, +DI/-DI
+//  direction and ADX strength agree with it, the same conditions as the bot's "confirm" setting.
+//
 //  Estimated hit chance: the message ends with "Est. hit chance: 60% / 43% / 33%", the estimated chance that
 //  TP1, TP2 and TP3 are reached before the stop. It blends a simple model (stop distance / (stop distance +
 //  target distance), i.e. no drift) with how this chart's own finished trades went, weighted by the
@@ -39,6 +42,16 @@ sens         = input.float(6.0, "Sensitivity (0.5 - 10)", minval = 0.5, maxval =
 useBraid     = input.bool(true, "Braid filter", group = gSig)
 braidStr     = input.int(60, "Braid filter strength", minval = 1, group = gSig)
 cooldownBars = input.int(0, "Cooldown bars after a signal (0 = off)", minval = 0, group = gSig)
+
+gCon = "Confirmation (off by default, same as the bot)"
+useConfirm = input.bool(false, "Require trend and momentum confirmation", group = gCon, tooltip = "LONG needs: fast EMA above slow EMA, price above the long EMA, RSI above 50, +DI above -DI and ADX at or above the minimum. SHORT needs the mirror image.")
+cFast      = input.int(21, "Fast EMA", minval = 1, group = gCon)
+cSlow      = input.int(55, "Slow EMA", minval = 2, group = gCon)
+useLongEma = input.bool(true, "Also require price beyond the long EMA", group = gCon)
+cLong      = input.int(200, "Long EMA", minval = 1, group = gCon)
+cRsiLen    = input.int(14, "RSI length", minval = 2, group = gCon)
+cAdxLen    = input.int(14, "ADX / DI length", minval = 2, group = gCon)
+cAdxMin    = input.float(16.0, "Minimum ADX", minval = 1, step = 0.5, group = gCon)
 
 gLvl = "Levels"
 lvlMode    = input.string("ATR", "Level mode", options = ["ATR", "Percent"], group = gLvl)
@@ -103,8 +116,17 @@ braidMin = ta.atr(14) * braidStr / 100
 braidUp = ma01 > ma02 and braidDif > braidMin
 braidDn = ma02 > ma01 and braidDif > braidMin
 
-rawBuy = bull and (not useBraid or braidUp)
-rawSell = bear and (not useBraid or braidDn)
+// optional confirmation: the kind of trend / momentum agreement used by Trade Compass Pro [Leo]
+cEmaF = ta.ema(close, cFast)
+cEmaS = ta.ema(close, cSlow)
+cEmaL = ta.ema(close, cLong)
+cRsi = ta.rsi(close, cRsiLen)
+[cDiP, cDiM, cAdx] = ta.dmi(cAdxLen, cAdxLen)
+longOk = cEmaF > cEmaS and (not useLongEma or close > cEmaL) and cRsi > 50 and cDiP > cDiM and cAdx >= cAdxMin
+shortOk = cEmaF < cEmaS and (not useLongEma or close < cEmaL) and cRsi < 50 and cDiM > cDiP and cAdx >= cAdxMin
+
+rawBuy = bull and (not useBraid or braidUp) and (not useConfirm or longOk)
+rawSell = bear and (not useBraid or braidDn) and (not useConfirm or shortOk)
 
 // ---------------------------------------------------------------- trade state
 var bool tOpen = false

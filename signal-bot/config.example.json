@@ -52,6 +52,13 @@
       5
     ],
     "sl_pct": 4.0,
-    "be_after_tp1": false
+    "be_after_tp1": false,
+    "confirm": false,
+    "confirm_fast": 21,
+    "confirm_slow": 55,
+    "confirm_long": 200,
+    "confirm_rsi": 14,
+    "confirm_adx_len": 14,
+    "confirm_adx_min": 16.0
   }
 }

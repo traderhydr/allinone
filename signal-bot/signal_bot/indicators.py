@@ -30,6 +30,14 @@ class StrategyConfig:
     tp_pct: Tuple[float, float, float] = (1.0, 3.0, 5.0)
     sl_pct: float = 4.0
     be_after_tp1: bool = False
+    # optional trend / momentum confirmation (same kinds of conditions as the Trade Compass Pro indicator)
+    confirm: bool = False
+    confirm_fast: int = 21
+    confirm_slow: int = 55
+    confirm_long: int = 200  # 0 turns the long-EMA check off
+    confirm_rsi: int = 14
+    confirm_adx_len: int = 14
+    confirm_adx_min: float = 16.0
 
 
 def ema(values: Sequence[float], n: int) -> List[float]:
@@ -41,13 +49,85 @@ def ema(values: Sequence[float], n: int) -> List[float]:
 
 
 def rma(values: Sequence[float], n: int) -> List[float]:
+    """Pine's ta.rma: seeded with the SMA of the first `n` consecutive non-NaN values, then Wilder smoothing."""
     out = [NAN] * len(values)
-    if len(values) < n:
+    run, start = 0, None
+    for i, v in enumerate(values):
+        run = run + 1 if v == v else 0
+        if run == n:
+            start = i
+            break
+    if start is None:
         return out
-    out[n - 1] = sum(values[:n]) / n
-    for i in range(n, len(values)):
-        out[i] = (out[i - 1] * (n - 1) + values[i]) / n
+    out[start] = sum(values[start - n + 1:start + 1]) / n
+    for i in range(start + 1, len(values)):
+        out[i] = out[i - 1] if values[i] != values[i] else (out[i - 1] * (n - 1) + values[i]) / n
     return out
+
+
+def rsi(values: Sequence[float], n: int) -> List[float]:
+    """Pine's ta.rsi."""
+    up = [NAN] + [max(values[i] - values[i - 1], 0.0) for i in range(1, len(values))]
+    dn = [NAN] + [max(values[i - 1] - values[i], 0.0) for i in range(1, len(values))]
+    ru, rd = rma(up, n), rma(dn, n)
+    out = []
+    for u, d in zip(ru, rd):
+        if u != u or d != d:
+            out.append(NAN)
+        elif d == 0:
+            out.append(100.0)
+        elif u == 0:
+            out.append(0.0)
+        else:
+            out.append(100 - 100 / (1 + u / d))
+    return out
+
+
+def _fixnan(values: Sequence[float]) -> List[float]:
+    out, last = [], NAN
+    for v in values:
+        last = v if v == v else last
+        out.append(last)
+    return out
+
+
+def dmi(high, low, close, di_len: int, adx_len: int):
+    """Pine's ta.dmi: returns (+DI, -DI, ADX)."""
+    n = len(close)
+    up = [NAN] + [high[i] - high[i - 1] for i in range(1, n)]
+    down = [NAN] + [low[i - 1] - low[i] for i in range(1, n)]
+    plus_dm = [NAN] + [u if (u > d and u > 0) else 0.0 for u, d in zip(up[1:], down[1:])]
+    minus_dm = [NAN] + [d if (d > u and d > 0) else 0.0 for u, d in zip(up[1:], down[1:])]
+    tr = [high[0] - low[0]] + [max(high[i] - low[i], abs(high[i] - close[i - 1]), abs(low[i] - close[i - 1])) for i in range(1, n)]
+    trur, p, m = rma(tr, di_len), rma(plus_dm, di_len), rma(minus_dm, di_len)
+    plus = _fixnan([100 * p[i] / trur[i] if (trur[i] == trur[i] and trur[i] != 0 and p[i] == p[i]) else NAN for i in range(n)])
+    minus = _fixnan([100 * m[i] / trur[i] if (trur[i] == trur[i] and trur[i] != 0 and m[i] == m[i]) else NAN for i in range(n)])
+    dx = []
+    for a, b in zip(plus, minus):
+        if a != a or b != b:
+            dx.append(NAN)
+        else:
+            total = a + b
+            dx.append(abs(a - b) / (total if total != 0 else 1))
+    adx = [100 * x for x in rma(dx, adx_len)]
+    return plus, minus, adx
+
+
+def confirmation(candles: Sequence[Candle], cfg: "StrategyConfig"):
+    """Per-candle (long_ok, short_ok): EMA trend, RSI side, DI direction and ADX strength all agree."""
+    h = [c.high for c in candles]
+    l = [c.low for c in candles]
+    c_ = [c.close for c in candles]
+    fast, slow = ema(c_, cfg.confirm_fast), ema(c_, cfg.confirm_slow)
+    long_ema = ema(c_, cfg.confirm_long) if cfg.confirm_long > 0 else None
+    r = rsi(c_, cfg.confirm_rsi)
+    plus, minus, adx = dmi(h, l, c_, cfg.confirm_adx_len, cfg.confirm_adx_len)
+    long_ok, short_ok = [], []
+    for i in range(len(c_)):
+        strong = adx[i] >= cfg.confirm_adx_min  # False while ADX is still NaN
+        long_ok.append(bool(fast[i] > slow[i] and (long_ema is None or c_[i] > long_ema[i]) and r[i] > 50 and plus[i] > minus[i] and strong))
+        short_ok.append(bool(fast[i] < slow[i] and (long_ema is None or c_[i] < long_ema[i]) and r[i] < 50 and minus[i] > plus[i] and strong))
+    return long_ok, short_ok
 
 
 def atr(high: Sequence[float], low: Sequence[float], close: Sequence[float], n: int) -> List[float]:
@@ -137,6 +217,10 @@ def analyse(candles: Sequence[Candle], cfg: StrategyConfig) -> Analysis:
         braid_dn = ma02[i] > ma01[i] and dif > braid_min
         buy[i] = crossover(c_, st, i) and (not cfg.braid or braid_up)
         sell[i] = crossunder(c_, st, i) and (not cfg.braid or braid_dn)
+    if cfg.confirm:
+        long_ok, short_ok = confirmation(candles, cfg)
+        buy = [b and ok for b, ok in zip(buy, long_ok)]
+        sell = [x and ok for x, ok in zip(sell, short_ok)]
     return Analysis(buy, sell, atr_levels)
 
 
