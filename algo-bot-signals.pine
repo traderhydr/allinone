@@ -1,0 +1,218 @@
+//@version=5
+indicator("Algo Bot Signals", overlay = true, max_labels_count = 500, max_lines_count = 500, max_bars_back = 500)
+
+// =====================================================================
+//  ALGO BOT SIGNALS
+//  The signal engine and the rules of signal-bot/ (the Telegram bot) as a TradingView indicator,
+//  so the chart and the channel can be compared one-to-one, and alert() posts the same message
+//  in the Cornix layout:
+//
+//      #ARB/USDT
+//      SHORT
+//      Entry Targets:
+//      1) 0.16189
+//      Take-Profit Targets:
+//      1) 0.16069
+//      2) 0.15949
+//      3) 0.15829
+//      Stop Targets:
+//      1) 0.16369
+//      Leverage: Cross (15x)
+//
+//  Rules, as in the bot: signals come from closed candles only; a signal in the same direction as the
+//  trade still open is ignored; an opposite signal replaces the open trade; an optional cooldown blocks
+//  signals for N bars after the previous one. A trade ends at TP3 or at the stop (the stop is checked
+//  first when a bar touches both).
+//
+//  Alerts: create one alert on this indicator with the condition "Any alert() function call".
+// =====================================================================
+
+// ---------------------------------------------------------------- inputs
+gSig = "Signals (same defaults as the bot)"
+sens         = input.float(6.0, "Sensitivity (0.5 - 10)", minval = 0.5, maxval = 10, step = 0.1, group = gSig)
+useBraid     = input.bool(true, "Braid filter", group = gSig)
+braidStr     = input.int(60, "Braid filter strength", minval = 1, group = gSig)
+cooldownBars = input.int(0, "Cooldown bars after a signal (0 = off)", minval = 0, group = gSig)
+
+gLvl = "Levels"
+lvlMode    = input.string("ATR", "Level mode", options = ["ATR", "Percent"], group = gLvl)
+atrLen     = input.int(14, "ATR length", minval = 1, group = gLvl)
+tp1a       = input.float(1.0, "TP1 (x ATR)", minval = 0.1, step = 0.1, group = gLvl)
+tp2a       = input.float(2.0, "TP2 (x ATR)", minval = 0.1, step = 0.1, group = gLvl)
+tp3a       = input.float(3.0, "TP3 (x ATR)", minval = 0.1, step = 0.1, group = gLvl)
+sla        = input.float(1.5, "Stop (x ATR)", minval = 0.1, step = 0.1, group = gLvl)
+tp1p       = input.float(1.0, "TP1 (%)", minval = 0.05, step = 0.1, group = gLvl)
+tp2p       = input.float(3.0, "TP2 (%)", minval = 0.05, step = 0.1, group = gLvl)
+tp3p       = input.float(5.0, "TP3 (%)", minval = 0.05, step = 0.1, group = gLvl)
+slp        = input.float(4.0, "Stop (%)", minval = 0.05, step = 0.1, group = gLvl)
+beAfterTP1 = input.bool(false, "Move stop to entry after TP1", group = gLvl)
+
+gMsg = "Message and display"
+showLev     = input.bool(true, "Add the leverage line to the message", group = gMsg)
+levMode     = input.string("Cross", "Margin mode", options = ["Cross", "Isolated"], group = gMsg)
+levX        = input.int(15, "Leverage (x)", minval = 1, maxval = 125, group = gMsg)
+showLines   = input.bool(true, "Draw entry / stop / targets", group = gMsg)
+showPanel   = input.bool(true, "Show the last signal as it would be posted", group = gMsg)
+showSkipped = input.bool(false, "Mark signals the bot would ignore", group = gMsg)
+
+// ---------------------------------------------------------------- signal engine
+// Range supertrend from Infinity Algo: band half-width = factor * 2 * (high - low)
+infSupertrend(float factor) =>
+    rangec = 2 * (high - low)
+    upperBand = close + factor * rangec
+    lowerBand = close - factor * rangec
+    prevLowerBand = nz(lowerBand[1])
+    prevUpperBand = nz(upperBand[1])
+    lowerBand := lowerBand > prevLowerBand or close[1] < prevLowerBand ? lowerBand : prevLowerBand
+    upperBand := upperBand < prevUpperBand or close[1] > prevUpperBand ? upperBand : prevUpperBand
+    int direction = na
+    float superTrend = na
+    prevSuperTrend = superTrend[1]
+    if na(rangec[1])
+        direction := 1
+    else if prevSuperTrend == prevUpperBand
+        direction := close > upperBand ? -1 : 1
+    else
+        direction := close < lowerBand ? 1 : -1
+    superTrend := direction == -1 ? lowerBand : upperBand
+    [superTrend, direction]
+
+mcginley(float src, int len) =>
+    e = ta.ema(src, len)
+    mg = 0.0
+    mg := na(mg[1]) ? e : mg[1] + (src - mg[1]) / (len * math.pow(src / mg[1], 4))
+    mg
+
+[st, stDir] = infSupertrend(sens)
+bull = ta.crossover(close, st)
+bear = ta.crossunder(close, st)
+
+ma01 = mcginley(close, 3)
+ma02 = mcginley(open, 7)
+ma03 = mcginley(close, 20)
+braidDif = math.max(ma01, ma02, ma03) - math.min(ma01, ma02, ma03)
+braidMin = ta.atr(14) * braidStr / 100
+braidUp = ma01 > ma02 and braidDif > braidMin
+braidDn = ma02 > ma01 and braidDif > braidMin
+
+rawBuy = bull and (not useBraid or braidUp)
+rawSell = bear and (not useBraid or braidDn)
+
+// ---------------------------------------------------------------- trade state
+var bool tOpen = false
+var int tDir = 0
+var int tBar = na
+var float tEntry = na
+var float tSL = na
+var float tTP1 = na
+var float tTP2 = na
+var float tTP3 = na
+var bool tH1 = false
+var bool tH2 = false
+var bool tH3 = false
+var int lastSigBar = na
+var string lastMsg = ""
+var int lastMsgBar = na
+var line lnE = na
+var line lnS = na
+var line lnT1 = na
+var line lnT2 = na
+var line lnT3 = na
+
+float atrV = ta.atr(atrLen)
+float u1 = lvlMode == "ATR" ? atrV * tp1a : close * tp1p / 100
+float u2 = lvlMode == "ATR" ? atrV * tp2a : close * tp2p / 100
+float u3 = lvlMode == "ATR" ? atrV * tp3a : close * tp3p / 100
+float uS = lvlMode == "ATR" ? atrV * sla : close * slp / 100
+
+// follow the open trade first (stop checked before targets), exactly as the bot does
+bool closedNow = false
+if tOpen and bar_index > tBar
+    float effSL = beAfterTP1 and tH1 ? tEntry : tSL
+    bool stopped = tDir == 1 ? low <= effSL : high >= effSL
+    if stopped
+        tOpen := false
+        closedNow := true
+    else
+        if not tH1 and (tDir == 1 ? high >= tTP1 : low <= tTP1)
+            tH1 := true
+            if beAfterTP1 and not na(lnS)
+                line.set_y1(lnS, tEntry)
+                line.set_y2(lnS, tEntry)
+        if not tH2 and (tDir == 1 ? high >= tTP2 : low <= tTP2)
+            tH2 := true
+        if not tH3 and (tDir == 1 ? high >= tTP3 : low <= tTP3)
+            tH3 := true
+            tOpen := false
+            closedNow := true
+
+// ---------------------------------------------------------------- message in the Cornix layout
+fmt(float x) =>
+    x >= 1000 ? str.tostring(x, "#.##") : x >= 1 ? str.tostring(x, "#.####") : str.tostring(x, "#.########")
+
+buildMsg(int dir, float entry, float t1, float t2, float t3, float sl) =>
+    string pair = str.length(syminfo.basecurrency) > 0 ? syminfo.basecurrency + "/" + syminfo.currency : syminfo.ticker
+    string txt = "#" + pair + "\n" + (dir == 1 ? "LONG" : "SHORT") + "\nEntry Targets:\n1) " + fmt(entry) + "\nTake-Profit Targets:\n1) " + fmt(t1) + "\n2) " + fmt(t2) + "\n3) " + fmt(t3) + "\nStop Targets:\n1) " + fmt(sl)
+    showLev ? txt + "\nLeverage: " + levMode + " (" + str.tostring(levX) + "x)" : txt
+
+// ---------------------------------------------------------------- accept or ignore a new signal
+int dirNew = rawBuy ? 1 : rawSell ? -1 : 0
+float slNew = close - dirNew * uS
+bool sameDir = tOpen and tDir == dirNew
+bool inCooldown = not na(lastSigBar) and (bar_index - lastSigBar) < cooldownBars
+bool accepted = dirNew != 0 and not na(slNew) and not sameDir and not inCooldown
+bool skipped = dirNew != 0 and not accepted
+
+if accepted
+    tDir := dirNew
+    tEntry := close
+    tSL := slNew
+    tTP1 := close + dirNew * u1
+    tTP2 := close + dirNew * u2
+    tTP3 := close + dirNew * u3
+    tH1 := false
+    tH2 := false
+    tH3 := false
+    tOpen := true
+    tBar := bar_index
+    lastSigBar := bar_index
+    lastMsgBar := bar_index
+    lastMsg := buildMsg(dirNew, tEntry, tTP1, tTP2, tTP3, tSL)
+    if showLines
+        lnE := line.new(bar_index, tEntry, bar_index + 1, tEntry, color = color.new(color.blue, 0), style = line.style_solid)
+        lnS := line.new(bar_index, tSL, bar_index + 1, tSL, color = color.new(color.red, 0), style = line.style_dotted)
+        lnT1 := line.new(bar_index, tTP1, bar_index + 1, tTP1, color = color.new(color.green, 0), style = line.style_dotted)
+        lnT2 := line.new(bar_index, tTP2, bar_index + 1, tTP2, color = color.new(color.green, 0), style = line.style_dotted)
+        lnT3 := line.new(bar_index, tTP3, bar_index + 1, tTP3, color = color.new(color.green, 0), style = line.style_dotted)
+    if barstate.isconfirmed
+        alert(lastMsg, alert.freq_once_per_bar_close)
+
+// stretch the lines of the active trade to the current bar
+if showLines and (tOpen or closedNow) and not na(lnE)
+    line.set_x2(lnE, bar_index)
+    line.set_x2(lnS, bar_index)
+    line.set_x2(lnT1, bar_index)
+    line.set_x2(lnT2, bar_index)
+    line.set_x2(lnT3, bar_index)
+
+// ---------------------------------------------------------------- display
+plotshape(accepted and dirNew == 1, "LONG", shape.labelup, location.belowbar, color.new(color.green, 0), text = "LONG", textcolor = color.white, size = size.small)
+plotshape(accepted and dirNew == -1, "SHORT", shape.labeldown, location.abovebar, color.new(color.red, 0), text = "SHORT", textcolor = color.white, size = size.small)
+plotshape(showSkipped and skipped, "Ignored signal", shape.xcross, location.abovebar, color.new(color.gray, 0), size = size.tiny)
+
+var label[] lvlLabels = array.new_label()
+if barstate.islast and showLines and not na(tEntry)
+    for l in lvlLabels
+        label.delete(l)
+    array.clear(lvlLabels)
+    array.push(lvlLabels, label.new(bar_index + 1, tEntry, "Entry " + fmt(tEntry), style = label.style_label_left, color = color.new(color.blue, 0), textcolor = color.white, size = size.small))
+    array.push(lvlLabels, label.new(bar_index + 1, tSL, "Stop " + fmt(tSL), style = label.style_label_left, color = color.new(color.red, 0), textcolor = color.white, size = size.small))
+    array.push(lvlLabels, label.new(bar_index + 1, tTP1, "TP1 " + fmt(tTP1) + (tH1 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
+    array.push(lvlLabels, label.new(bar_index + 1, tTP2, "TP2 " + fmt(tTP2) + (tH2 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
+    array.push(lvlLabels, label.new(bar_index + 1, tTP3, "TP3 " + fmt(tTP3) + (tH3 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
+
+var table panel = table.new(position.top_right, 1, 2, bgcolor = color.new(color.black, 15), frame_color = color.new(color.gray, 40), frame_width = 1)
+if barstate.islast and showPanel
+    table.cell(panel, 0, 0, "Last signal, as posted", text_color = color.white, bgcolor = color.new(color.blue, 30), text_size = size.small)
+    string age = na(lastMsgBar) ? "" : "\n(" + str.tostring(bar_index - lastMsgBar) + " bars ago" + (tOpen ? ", trade open)" : ", trade closed)")
+    table.cell(panel, 0, 1, (lastMsg == "" ? "No signal yet" : lastMsg) + age, text_color = color.white, text_halign = text.align_left, text_size = size.small)

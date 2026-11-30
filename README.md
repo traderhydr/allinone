@@ -55,6 +55,15 @@ Not carried over: harmonic / zigzag tools, and the per-asset presets and webhook
 
 Not compiled or run in TradingView, and not backtested. Expect to fix small compile errors on first paste. Not financial advice.
 
+## Algo Bot Signals (the bot as a TradingView indicator)
+
+`algo-bot-signals.pine` is the signal engine and rules of `signal-bot/` as a compact indicator: the same Infinity supertrend and Braid filter, the same ATR levels, the same repeat protection (a same-direction signal while a trade is open is ignored, an opposite one replaces it) and optional cooldown, with the same defaults. Use it to compare the chart with what the bot posts to the channel.
+
+- It draws only the signals the bot would post (`LONG` / `SHORT`), the entry, stop and targets, and a panel with the last signal exactly as it would appear in Telegram. Turn on **Mark signals the bot would ignore** to see the suppressed ones.
+- `alert()` sends the same message in the Cornix layout. Create one alert on the indicator with the condition **Any alert() function call**; leave the alert message as it is.
+- It is separate from `algo-signals.pine`, which is the larger toolbox (dashboard, divergence, QQE and so on) and does not apply the bot's repeat rules.
+- Differences from the bot: TradingView uses the full chart history while the bot uses the last 500 candles, so the supertrend can differ for a while; and the bot only posts signals that are at most one candle old, which does not apply to a live chart. Not compiled or backtested in TradingView.
+
 ## Telegram signal bot
 
 `signal-bot/` is a small Python program that fetches candles from Binance and BloFin, runs the Algo Signals engine and posts signals, targets and stops to a Telegram channel. See `signal-bot/README.md`.
