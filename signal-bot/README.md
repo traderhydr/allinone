@@ -16,6 +16,7 @@ Pulls candles from **Binance** (spot or USD-M futures) and **BloFin** (perpetual
   Stop Targets:
   1) 0.16369
   Leverage: Cross (15x)
+  Est. hit chance: 62% / 44% / 33%
   ```
 - optionally (`"follow_ups": true`), a follow-up when a target or the stop is hit
 
@@ -99,6 +100,19 @@ Restart=always
 [Install]
 WantedBy=multi-user.target
 ```
+
+## Estimated hit chance
+
+Each signal ends with `Est. hit chance: 62% / 44% / 33%`: the estimated chance that TP1, TP2 and TP3 are each reached **before the stop**. It blends two things:
+
+- a simple model: with no drift, the chance of reaching a target at distance T before a stop at distance S is S / (S + T). With the default levels (stop 1.5 ATR, targets 1 / 2 / 3 ATR) that is 60% / 43% / 33%;
+- how this engine's own finished trades went (stopped, or TP3 reached), counted across **all the coins in your config**, using the candles the bot already downloads.
+
+`estimate = (trades that reached the target + weight x model) / (finished trades + weight)`, with `weight` = `chance_prior` (default 20). With no history it is the model; as finished trades accumulate it follows them. Only trades that were already finished when the signal appeared are used. A bigger `history` (1000 is in the example configs) gives it more trades to learn from. The log shows how many each estimate used: `journalctl -u signal-bot | grep "hit chance"`.
+
+Limits: it is a short, noisy sample pooled over different coins and market conditions, long and short are not separated, and a trade that is still open is not counted. Treat it as a rough guide, not a probability you can rely on. `"show_chances": false` removes the line.
+
+The line is the last line of the message, after the Cornix block, and avoids the words TP, target, entry and stop. I could not confirm how Cornix reads extra text after the leverage line, so check one signal on a paper account before relying on it.
 
 ## Using it with Cornix
 

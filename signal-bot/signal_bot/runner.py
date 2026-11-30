@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 from . import trades
+from .chances import ChancePool, simulate
 from .config import BotConfig, ConfigError, Pair, load_config
 from .exchanges import TIMEFRAME_MS, Candle, ExchangeError, make_client
 from .indicators import analyse, levels_at
@@ -105,6 +106,7 @@ def process_series(
     send: Callable[[str], None],
     replay: int = 0,
     save: Optional[Callable[[], None]] = None,
+    pool: Optional[ChancePool] = None,
 ) -> int:
     """Handle every closed candle newer than the last one processed. Returns the number of messages sent.
 
@@ -119,6 +121,10 @@ def process_series(
     if len(candles) < 60:
         log.warning("%s: only %d candles, need more history", key, len(candles))
         return 0
+    tf_ms = TIMEFRAME_MS[timeframe]
+    analysis = analyse(candles, cfg.strategy)
+    if pool is not None and cfg.show_chances:  # feed this series' finished trades to the shared pool
+        pool.update(key, simulate(candles, analysis, cfg.strategy, cfg.cooldown_bars, tf_ms))
     slot = state.setdefault(key, {})
     if "last_ts" not in slot:
         idx = max(0, len(candles) - 1 - replay)
@@ -130,9 +136,7 @@ def process_series(
                 save()
             return 0
 
-    analysis = analyse(candles, cfg.strategy)
     outbox = slot.setdefault("outbox", [])
-    tf_ms = TIMEFRAME_MS[timeframe]
     latest_ts = candles[-1].ts
     for i, candle in enumerate(candles):
         if candle.ts <= slot["last_ts"]:
@@ -163,7 +167,11 @@ def process_series(
                 if lv.entry == lv.entry and lv.sl == lv.sl:  # skip if ATR was not ready (NaN)
                     slot["trade"] = trades.open_trade(lv, candle.ts)
                     slot["last_signal_ts"] = candle.ts
-                    outbox.append({"text": signal_message(symbol, timeframe, venue, slot["trade"], cfg.leverage),
+                    chances = None
+                    if pool is not None and cfg.show_chances:
+                        chances, n_trades = pool.estimate(slot["trade"], candle.ts)
+                        log.info("%s: hit chance %s from %d finished trades", key, "/".join(f"{c}%" for c in chances), n_trades)
+                    outbox.append({"text": signal_message(symbol, timeframe, venue, slot["trade"], cfg.leverage, chances),
                                    "ts": candle.ts, "signal": True})
                     if cfg.leverage:
                         liq = est_liquidation(direction, lv.entry, cfg.leverage)
@@ -186,11 +194,12 @@ def is_due(slot: Optional[Dict], timeframe: str, now_ms: int) -> bool:
 
 def run_pass(cfg: BotConfig, state: Dict, send: Callable[[str], None], replay: int = 0, clients: Optional[Dict] = None,
              now_ms: Optional[int] = None, backoff: Optional[Dict] = None,
-             save: Optional[Callable[[], None]] = None) -> int:
+             save: Optional[Callable[[], None]] = None, pool: Optional[ChancePool] = None) -> int:
     """One sweep over every pair. A series that fails (unknown or delisted symbol, exchange outage) is
     retried after 1, 2, 4 ... minutes, up to 1 hour, instead of on every poll."""
     clients = clients if clients is not None else {}
     backoff = backoff if backoff is not None else {}
+    pool = pool if pool is not None else ChancePool(cfg.chance_prior)
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
     sent = 0
     for pair in cfg.pairs:
@@ -213,7 +222,7 @@ def run_pass(cfg: BotConfig, state: Dict, send: Callable[[str], None], replay: i
                 continue
             try:
                 candles = client.candles(pair.symbol, tf, cfg.history)
-                sent += process_series(key, pair.symbol, tf, client.label, candles, state, cfg, send, replay, save)
+                sent += process_series(key, pair.symbol, tf, client.label, candles, state, cfg, send, replay, save, pool)
                 backoff.pop(key, None)
             except (ExchangeError, NotifyError) as e:
                 fails = backoff.get(key, (0, 0))[0] + 1
@@ -264,10 +273,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     save = (lambda: save_state(state_path, state)) if live else None
     clients: Dict = {}
     backoff: Dict = {}
+    pool = ChancePool(cfg.chance_prior)
     log.info("watching %d pair(s), every %ds%s", len(cfg.pairs), cfg.poll_seconds, " (dry run)" if args.dry_run else "")
     try:
         while True:
-            run_pass(cfg, state, notifier.send, args.replay, clients, backoff=backoff, save=save)
+            run_pass(cfg, state, notifier.send, args.replay, clients, backoff=backoff, save=save, pool=pool)
             if live:
                 save_state(state_path, state)
             if args.once or args.replay:

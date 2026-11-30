@@ -3,9 +3,11 @@
     "15m"
   ],
   "poll_seconds": 30,
-  "history": 500,
+  "history": 1000,
   "cooldown_bars": 0,
   "follow_ups": false,
+  "show_chances": true,
+  "chance_prior": 20,
   "max_signal_age_bars": 1,
   "leverage": {
     "x": 15,

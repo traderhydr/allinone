@@ -24,6 +24,12 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //  signals for N bars after the previous one. A trade ends at TP3 or at the stop (the stop is checked
 //  first when a bar touches both).
 //
+//  Estimated hit chance: the message ends with "Est. hit chance: 60% / 43% / 33%", the estimated chance that
+//  TP1, TP2 and TP3 are reached before the stop. It blends a simple model (stop distance / (stop distance +
+//  target distance), i.e. no drift) with how this chart's own finished trades went, weighted by the
+//  "weight of the model" input. The bot pools the finished trades of all your coins; this chart uses only
+//  its own history, so the numbers differ. An estimate from a small sample, not a promise.
+//
 //  Alerts: create one alert on this indicator with the condition "Any alert() function call".
 // =====================================================================
 
@@ -49,6 +55,8 @@ beAfterTP1 = input.bool(false, "Move stop to entry after TP1", group = gLvl)
 
 gMsg = "Message and display"
 showLev     = input.bool(true, "Add the leverage line to the message", group = gMsg)
+showChance  = input.bool(true, "Add the estimated hit chance to the message", group = gMsg)
+chancePrior = input.int(20, "Hit chance: weight of the simple model (in trades)", minval = 1, group = gMsg)
 levMode     = input.string("Cross", "Margin mode", options = ["Cross", "Isolated"], group = gMsg)
 levX        = input.int(15, "Leverage (x)", minval = 1, maxval = 125, group = gMsg)
 showLines   = input.bool(true, "Draw entry / stop / targets", group = gMsg)
@@ -111,6 +119,13 @@ var bool tH1 = false
 var bool tH2 = false
 var bool tH3 = false
 var int lastSigBar = na
+var int nRes = 0
+var int k1 = 0
+var int k2 = 0
+var int k3 = 0
+var int tC1 = na
+var int tC2 = na
+var int tC3 = na
 var string lastMsg = ""
 var int lastMsgBar = na
 var line lnE = na
@@ -131,6 +146,10 @@ if tOpen and bar_index > tBar
     float effSL = beAfterTP1 and tH1 ? tEntry : tSL
     bool stopped = tDir == 1 ? low <= effSL : high >= effSL
     if stopped
+        nRes += 1
+        k1 += tH1 ? 1 : 0
+        k2 += tH2 ? 1 : 0
+        k3 += tH3 ? 1 : 0
         tOpen := false
         closedNow := true
     else
@@ -143,6 +162,10 @@ if tOpen and bar_index > tBar
             tH2 := true
         if not tH3 and (tDir == 1 ? high >= tTP3 : low <= tTP3)
             tH3 := true
+            nRes += 1
+            k1 += tH1 ? 1 : 0
+            k2 += tH2 ? 1 : 0
+            k3 += 1
             tOpen := false
             closedNow := true
 
@@ -150,10 +173,17 @@ if tOpen and bar_index > tBar
 fmt(float x) =>
     x >= 1000 ? str.tostring(x, "#.##") : x >= 1 ? str.tostring(x, "#.####") : str.tostring(x, "#.########")
 
-buildMsg(int dir, float entry, float t1, float t2, float t3, float sl) =>
+// chance of reaching a target before the stop: simple model blended with this chart's finished trades
+chanceOf(float tpDist, float slDist, int hits) =>
+    float model = slDist / (slDist + tpDist)
+    float p = (hits + chancePrior * model) / (nRes + chancePrior)
+    math.min(99, math.max(1, math.round(p * 100)))
+
+buildMsg(int dir, float entry, float t1, float t2, float t3, float sl, int c1, int c2, int c3) =>
     string pair = str.length(syminfo.basecurrency) > 0 ? syminfo.basecurrency + "/" + syminfo.currency : syminfo.ticker
     string txt = "#" + pair + "\n" + (dir == 1 ? "LONG" : "SHORT") + "\nEntry Targets:\n1) " + fmt(entry) + "\nTake-Profit Targets:\n1) " + fmt(t1) + "\n2) " + fmt(t2) + "\n3) " + fmt(t3) + "\nStop Targets:\n1) " + fmt(sl)
-    showLev ? txt + "\nLeverage: " + levMode + " (" + str.tostring(levX) + "x)" : txt
+    string withLev = showLev ? txt + "\nLeverage: " + levMode + " (" + str.tostring(levX) + "x)" : txt
+    showChance ? withLev + "\nEst. hit chance: " + str.tostring(c1) + "% / " + str.tostring(c2) + "% / " + str.tostring(c3) + "%" : withLev
 
 // ---------------------------------------------------------------- accept or ignore a new signal
 int dirNew = rawBuy ? 1 : rawSell ? -1 : 0
@@ -177,7 +207,11 @@ if accepted
     tBar := bar_index
     lastSigBar := bar_index
     lastMsgBar := bar_index
-    lastMsg := buildMsg(dirNew, tEntry, tTP1, tTP2, tTP3, tSL)
+    float slDist = math.abs(tEntry - tSL)
+    tC1 := chanceOf(math.abs(u1), slDist, k1)
+    tC2 := chanceOf(math.abs(u2), slDist, k2)
+    tC3 := chanceOf(math.abs(u3), slDist, k3)
+    lastMsg := buildMsg(dirNew, tEntry, tTP1, tTP2, tTP3, tSL, tC1, tC2, tC3)
     if showLines
         lnE := line.new(bar_index, tEntry, bar_index + 1, tEntry, color = color.new(color.blue, 0), style = line.style_solid)
         lnS := line.new(bar_index, tSL, bar_index + 1, tSL, color = color.new(color.red, 0), style = line.style_dotted)
@@ -207,9 +241,9 @@ if barstate.islast and showLines and not na(tEntry)
     array.clear(lvlLabels)
     array.push(lvlLabels, label.new(bar_index + 1, tEntry, "Entry " + fmt(tEntry), style = label.style_label_left, color = color.new(color.blue, 0), textcolor = color.white, size = size.small))
     array.push(lvlLabels, label.new(bar_index + 1, tSL, "Stop " + fmt(tSL), style = label.style_label_left, color = color.new(color.red, 0), textcolor = color.white, size = size.small))
-    array.push(lvlLabels, label.new(bar_index + 1, tTP1, "TP1 " + fmt(tTP1) + (tH1 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
-    array.push(lvlLabels, label.new(bar_index + 1, tTP2, "TP2 " + fmt(tTP2) + (tH2 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
-    array.push(lvlLabels, label.new(bar_index + 1, tTP3, "TP3 " + fmt(tTP3) + (tH3 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
+    array.push(lvlLabels, label.new(bar_index + 1, tTP1, "TP1 " + fmt(tTP1) + (showChance ? " · " + str.tostring(tC1) + "%" : "") + (tH1 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
+    array.push(lvlLabels, label.new(bar_index + 1, tTP2, "TP2 " + fmt(tTP2) + (showChance ? " · " + str.tostring(tC2) + "%" : "") + (tH2 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
+    array.push(lvlLabels, label.new(bar_index + 1, tTP3, "TP3 " + fmt(tTP3) + (showChance ? " · " + str.tostring(tC3) + "%" : "") + (tH3 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
 
 var table panel = table.new(position.top_right, 1, 2, bgcolor = color.new(color.black, 15), frame_color = color.new(color.gray, 40), frame_width = 1)
 if barstate.islast and showPanel

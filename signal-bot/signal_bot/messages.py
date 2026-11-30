@@ -13,11 +13,12 @@ Signal layout:
     Stop Targets:
     1) 0.16374
     Leverage: Cross (15x)
+    Est. hit chance: 62% / 44% / 33%
 """
 from __future__ import annotations
 
 from html import escape
-from typing import Dict, Optional
+from typing import Dict, Optional, Sequence
 
 from .leverage import Leverage, move_pct, roe_pct
 
@@ -57,7 +58,8 @@ def _with_lev(trade: Dict, price: float, lev: Optional[Leverage]) -> str:
     return f" ({_pct(move_pct(d, e, price))} · {_roe(roe_pct(d, e, price, lev))})"
 
 
-def signal_message(symbol: str, timeframe: str, venue: str, trade: Dict, lev: Optional[Leverage] = None) -> str:
+def signal_message(symbol: str, timeframe: str, venue: str, trade: Dict, lev: Optional[Leverage] = None,
+                   chances: Optional[Sequence[int]] = None) -> str:
     """`timeframe` and `venue` are accepted for a stable call signature but the channel format omits them."""
     lines = [
         f"#{escape(pair_label(symbol))}",
@@ -70,6 +72,8 @@ def signal_message(symbol: str, timeframe: str, venue: str, trade: Dict, lev: Op
     lines += ["Stop Targets:", f"1) {fmt_price(trade['sl'])}"]
     if lev:
         lines.append(f"Leverage: {escape(lev.display)}")
+    if chances:  # last line, after the Cornix block; no "TP" or "target" words so a parser does not read it as a level
+        lines.append("Est. hit chance: " + " / ".join(f"{int(c)}%" for c in chances))
     return "\n".join(lines)
 
 
