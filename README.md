@@ -55,9 +55,9 @@ Not carried over: harmonic / zigzag tools, and the per-asset presets and webhook
 
 Not compiled or run in TradingView, and not backtested. Expect to fix small compile errors on first paste. Not financial advice.
 
-## Algo Bot Signals (the bot as a TradingView indicator)
+## Pulse Signals (the bot as a TradingView indicator)
 
-`algo-bot-signals.pine` is the signal engine and rules of `signal-bot/` as a compact indicator: the same Infinity supertrend and Braid filter, the same ATR levels, the same repeat protection (a same-direction signal while a trade is open is ignored, an opposite one replaces it) and optional cooldown, with the same defaults. Use it to compare the chart with what the bot posts to the channel.
+`pulse-signals.pine` is the signal engine and rules of `signal-bot/` as a compact indicator: the same Infinity supertrend and Braid filter, the same ATR levels, the same repeat protection (a same-direction signal while a trade is open is ignored, an opposite one replaces it) and optional cooldown, with the same defaults. Use it to compare the chart with what the bot posts to the channel.
 
 - It draws only the signals the bot would post (`LONG` / `SHORT`), the entry, stop and targets, and a panel with the last signal exactly as it would appear in Telegram. Turn on **Mark signals the bot would ignore** to see the suppressed ones.
 - `alert()` sends the same message in the Cornix layout. Create one alert on the indicator with the condition **Any alert() function call**; leave the alert message as it is.

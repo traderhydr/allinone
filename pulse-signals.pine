@@ -1,8 +1,8 @@
 //@version=5
-indicator("Algo Bot Signals", overlay = true, max_labels_count = 500, max_lines_count = 500, max_bars_back = 500)
+indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_count = 500, max_bars_back = 500)
 
 // =====================================================================
-//  ALGO BOT SIGNALS
+//  PULSE SIGNALS
 //  The signal engine and the rules of signal-bot/ (the Telegram bot) as a TradingView indicator,
 //  so the chart and the channel can be compared one-to-one, and alert() posts the same message
 //  in the Cornix layout:
