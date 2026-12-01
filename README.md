@@ -66,6 +66,10 @@ Not compiled or run in TradingView, and not backtested. Expect to fix small comp
 - It is separate from `algo-signals.pine`, which is the larger toolbox (dashboard, divergence, QQE and so on) and does not apply the bot's repeat rules.
 - Differences from the bot: TradingView uses the full chart history while the bot uses the last 500 candles, so the supertrend can differ for a while; and the bot only posts signals that are at most one candle old, which does not apply to a live chart. Not compiled or backtested in TradingView.
 
+## MA Dead Zone
+
+`ma-dead-zone.pine` draws 4 WMAs and 4 EMAs (periods 9, 20, 40, 200) and shades 11:40 to 13:50 New York time, Monday to Friday, red. It sends no signals or alerts; create alerts in TradingView on the crosses between the averages (each line has its own title, e.g. "WMA 9", "EMA 200"). Intraday charts only. Not compiled in TradingView.
+
 ## Telegram signal bot
 
 `signal-bot/` is a small Python program that fetches candles from Binance and BloFin, runs the Algo Signals engine and posts signals, targets and stops to a Telegram channel. See `signal-bot/README.md`.

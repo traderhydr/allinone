@@ -1,0 +1,55 @@
+//@version=5
+indicator("MA Dead Zone", shorttitle = "MA Dead Zone", overlay = true)
+
+// =====================================================================
+//  MA DEAD ZONE
+//  8 moving averages: 4 WMAs and 4 EMAs with periods 9, 20, 40 and 200.
+//    WMA: blue, orange, green, purple      EMA: aqua, red, lime, fuchsia
+//  9 and 20 follow price closely, 40 shows the medium trend, 200 the big trend.
+//
+//  Red background from 11:40 to 13:50 New York time, Monday to Friday.
+//  The regular session (9:30 to 16:00) splits into three blocks of 130 minutes; the middle one is
+//  usually the lunch range, low volume and sideways, so it is painted red to stay out of it.
+//  New York time follows daylight saving automatically.
+//
+//  This script sends no signals and no alerts. It only draws lines and the background, so the
+//  alerts can be created in TradingView on the crosses between the averages. Each average has its own
+//  plot title ("WMA 9", "EMA 200", ...) so it can be picked in the alert's condition.
+// =====================================================================
+
+// ---------------------------------------------------------------- inputs
+gShow = "Show"
+showWma  = input.bool(true, "WMAs", group = gShow)
+showEma  = input.bool(true, "EMAs", group = gShow)
+showZone = input.bool(true, "Dead zone background", group = gShow)
+
+gZone = "Dead zone"
+zoneSession = input.session("1140-1350", "Session (New York time)", group = gZone)
+zoneTz      = input.string("America/New_York", "Time zone", group = gZone)
+zoneColor   = input.color(color.new(color.red, 85), "Background colour", group = gZone)
+
+// ---------------------------------------------------------------- moving averages
+wma9   = ta.wma(close, 9)
+wma20  = ta.wma(close, 20)
+wma40  = ta.wma(close, 40)
+wma200 = ta.wma(close, 200)
+
+ema9   = ta.ema(close, 9)
+ema20  = ta.ema(close, 20)
+ema40  = ta.ema(close, 40)
+ema200 = ta.ema(close, 200)
+
+plot(showWma ? wma9 : na, "WMA 9", color.blue, 1)
+plot(showWma ? wma20 : na, "WMA 20", color.orange, 1)
+plot(showWma ? wma40 : na, "WMA 40", color.green, 1)
+plot(showWma ? wma200 : na, "WMA 200", color.purple, 2)
+
+plot(showEma ? ema9 : na, "EMA 9", color.aqua, 1)
+plot(showEma ? ema20 : na, "EMA 20", color.red, 1)
+plot(showEma ? ema40 : na, "EMA 40", color.lime, 1)
+plot(showEma ? ema200 : na, "EMA 200", color.fuchsia, 2)
+
+// ---------------------------------------------------------------- dead zone
+// days 2 to 6 are Monday to Friday in Pine session strings
+inZone = timeframe.isintraday and not na(time(timeframe.period, zoneSession + ":23456", zoneTz))
+bgcolor(showZone and inZone ? zoneColor : na, title = "Dead zone")
