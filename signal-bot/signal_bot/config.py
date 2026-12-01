@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from .exchanges import TIMEFRAME_MS
 from .indicators import StrategyConfig
@@ -148,3 +148,31 @@ def load_config(path: str) -> BotConfig:
         raise ConfigError(f"config file not found: {path} (copy config.example.json to config.json)")
     except json.JSONDecodeError as e:
         raise ConfigError(f"{path} is not valid JSON: {e}")
+
+
+def load_raw(path: str) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+TOP_LEVEL = ["timeframes", "poll_seconds", "history", "leverage", "follow_ups", "show_chances", "chance_prior",
+             "breakeven_statement", "round_trip_fee_pct", "min_tp1_fee_ratio", "skip_stop_beyond_liquidation",
+             "max_signal_age_bars", "cooldown_bars"]
+
+
+def effective_settings(raw: dict, cfg: BotConfig) -> List[Tuple[str, str, str]]:
+    """(name, value, where it comes from) for every setting, so it is clear what an upgrade silently defaulted."""
+    def fmt(v):
+        if isinstance(v, (list, tuple)):
+            return "[" + ", ".join(f"{x:g}" if isinstance(x, float) else str(x) for x in v) + "]"
+        if isinstance(v, str) and "\n" in v:
+            return "(multi-line text)"
+        return "off" if v is None else str(v)
+    rows = [("pairs", f"{len(cfg.pairs)}: " + ", ".join(p.symbol for p in cfg.pairs[:6]) + (" ..." if len(cfg.pairs) > 6 else ""), "your config")]
+    for name in TOP_LEVEL:
+        value = cfg.leverage.display if name == "leverage" and cfg.leverage else getattr(cfg, name)
+        rows.append((name, fmt(value), "your config" if name in raw else "default"))
+    mine = raw.get("strategy", {})
+    for name in StrategyConfig.__dataclass_fields__:
+        rows.append(("strategy." + name, fmt(getattr(cfg.strategy, name)), "your config" if name in mine else "default"))
+    return rows

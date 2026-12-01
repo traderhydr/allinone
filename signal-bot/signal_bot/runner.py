@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover
 
 from . import rules, trades
 from .chances import ChancePool, simulate
-from .config import BotConfig, ConfigError, Pair, load_config
+from .config import BotConfig, ConfigError, Pair, effective_settings, load_config, load_raw
 from .exchanges import TIMEFRAME_MS, Candle, ExchangeError, RateLimited, make_client
 from .indicators import analyse, levels_at
 from .messages import event_message, signal_message
@@ -271,6 +271,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print messages instead of sending to Telegram")
     ap.add_argument("--replay", type=int, default=0, metavar="N", help="treat the last N closed candles as new (use with --dry-run)")
     ap.add_argument("--test-telegram", action="store_true", help="send one test message and exit")
+    ap.add_argument("--show-config", action="store_true", help="print every setting in effect and whether it comes from your config or is a default, then exit")
     ap.add_argument("--check", action="store_true", help="check the config, every symbol, the clock and Telegram without posting, then exit")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
@@ -283,6 +284,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             log.error("%s", e)
             return 1
         print("test message sent")
+        return 0
+
+    if args.show_config:
+        try:
+            cfg = load_config(args.config)
+            rows = effective_settings(load_raw(args.config), cfg)
+        except ConfigError as e:
+            log.error("%s", e)
+            return 2
+        width = max(len(r[0]) for r in rows)
+        for name, value, source in rows:
+            print(f"{name:<{width}}  {value:<34} {'' if source == 'your config' else '(default: not in your config.json)'}")
         return 0
 
     if args.check:

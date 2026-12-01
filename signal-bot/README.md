@@ -213,6 +213,18 @@ Two limits: if the process dies in the instant after Telegram delivered a messag
 - If the bot is offline, it catches up on the missed candles when it restarts to keep its trade tracking right, but it does **not** post old signals: anything more than `max_signal_age_bars` candles old (default 1) is skipped and logged. Otherwise an auto-trading bot reading the channel would enter at a price from hours ago.
 - An opposite signal replaces the open trade without a message for the old one.
 
+## Updating a running bot
+
+```bash
+cd ~/allinone && git pull
+cd signal-bot
+python3 -m signal_bot --config config.json --show-config
+python3 -m signal_bot --check
+sudo systemctl restart signal-bot
+```
+
+`--show-config` prints every setting in effect and marks the ones your `config.json` does not mention (they run on the code's defaults). That is the part that changes quietly when you update: new settings arrive with defaults, and a few of them change what gets posted, notably the **fee floor** and the **liquidation skip** (both on), `show_chances` (on), `max_signal_age_bars` (1). Settings you wrote down yourself never change. Copy anything you want from `config.top20.example.json`, which lists every setting. Then `--check` verifies the connection, and the restart applies it; saved state carries over, so nothing is replayed.
+
 ## Reliability
 
 - One series failing (a delisted symbol, an exchange error, a malformed candle, any unexpected exception) is logged, retried after 1, 2, 4 ... minutes up to an hour, and never stops the others or the loop.
