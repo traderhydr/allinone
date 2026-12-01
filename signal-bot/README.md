@@ -111,6 +111,24 @@ WantedBy=multi-user.target
 
 `systemctl stop` (SIGTERM) and Ctrl+C finish the message being sent and exit cleanly.
 
+## Stop to entry after TP1
+
+With `"be_after_tp1": true` under `strategy` (on in the example configs), the trade tracking moves the stop to the entry price once TP1 is reached, and the signal message says so with a short statement after the leverage line, before the hit-chance line:
+
+```
+Leverage: Cross (15x)
+Trailing Configuration:
+Stop: Breakeven -
+Trigger: Target (1)
+Est. hit chance: 60% / 30% / 20%
+```
+
+The statement is the `breakeven_statement` setting (use `\n` for a line break, `""` for none) and is only sent while `be_after_tp1` is on, so the message and the tracking always agree. **I could not check that wording against the documentation of any program that reads the channel; it follows a trailing-stop format such as the one some signal bots accept. Change it to whatever your reader expects, and test one signal on a paper account.**
+
+Everything else follows the same switch: the repeat protection, the hit-chance statistics, the backtester and `--check`. The hit chance changes a lot: with the stop at entry after TP1, TP2 and TP3 need price to survive the pullback, so the model drops from 60% / 43% / 33% to 60% / 30% / 20% for the default levels (checked against a simulation: 62% / 31% / 21% observed). Fewer trades reach the later targets, but the ones that fail after TP1 end flat instead of at the full stop.
+
+Your running `config.json` keeps its own value (the old examples had `false`); set `"be_after_tp1": true` there, add `breakeven_statement` if you want different wording, and restart.
+
 ## Skip rules: fees and liquidation
 
 Two checks decide whether a signal is worth posting. Both are on by default, apply the same way in the live bot, the hit-chance statistics and the backtester, and log the reason (`journalctl -u signal-bot | grep skipping`):

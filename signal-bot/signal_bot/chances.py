@@ -78,10 +78,25 @@ class ChancePool:
                         k[j] += 1 if o.hits[j] else 0
         return n, k
 
-    def estimate(self, trade: Dict, before_ts: int) -> Tuple[Tuple[int, int, int], int]:
+    @staticmethod
+    def model(trade: Dict, be_after_tp1: bool = False) -> List[float]:
+        """Chance of each target before the trade ends, for a price with no drift.
+
+        Normally the stop stays put, so a target at distance T with the stop at S is reached with chance
+        S / (S + T). With the stop moved to entry after TP1, TP2 and TP3 must be reached before price falls back
+        to the entry: from TP1 that is d1 / d2 for TP2 and then d2 / d3 for TP3, so the chances multiply:
+        p1, p1 x d1/d2, p1 x d1/d3."""
+        entry = trade["entry"]
+        stop_dist = abs(entry - trade["sl"])
+        d = [abs(tp - entry) for tp in trade["tps"]]
+        p1 = stop_dist / (stop_dist + d[0])
+        if not be_after_tp1:
+            return [p1] + [stop_dist / (stop_dist + x) for x in d[1:]]
+        return [p1, p1 * d[0] / d[1], p1 * d[0] / d[2]]
+
+    def estimate(self, trade: Dict, before_ts: int, be_after_tp1: bool = False) -> Tuple[Tuple[int, int, int], int]:
         """((p1, p2, p3) in whole percent, number of finished trades used) for a freshly opened trade."""
-        stop_dist = abs(trade["entry"] - trade["sl"])
-        model = [stop_dist / (stop_dist + abs(tp - trade["entry"])) for tp in trade["tps"]]
+        model = self.model(trade, be_after_tp1)
         n, k = self.counts(before_ts)
         m = self.prior
         pct = tuple(min(99, max(1, round(100 * (k[j] + m * model[j]) / (n + m)))) for j in range(3))

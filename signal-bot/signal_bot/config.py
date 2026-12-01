@@ -6,6 +6,7 @@ from typing import List, Optional
 
 from .exchanges import TIMEFRAME_MS
 from .indicators import StrategyConfig
+from .messages import DEFAULT_BREAKEVEN_STATEMENT
 from .leverage import Leverage, parse_leverage
 
 
@@ -28,6 +29,7 @@ class BotConfig:
     poll_seconds: int = 30
     history: int = 500
     follow_ups: bool = False  # also post 'TP hit' / 'Stop hit' messages; off by default (auto-trading bots read the channel)
+    breakeven_statement: str = DEFAULT_BREAKEVEN_STATEMENT  # added to each signal when strategy.be_after_tp1 is on; "" = none
     show_chances: bool = True  # add 'Est. hit chance' to each signal
     chance_prior: int = 20  # weight of the simple model against past trades, in trades
     round_trip_fee_pct: float = 0.10  # entry + exit taker fees as % of position (check your own fee tier)
@@ -88,6 +90,9 @@ def parse_config(raw: dict) -> BotConfig:
     follow_ups = raw.get("follow_ups", False)
     if not isinstance(follow_ups, bool):
         raise ConfigError("follow_ups must be true or false")
+    statement = raw.get("breakeven_statement", DEFAULT_BREAKEVEN_STATEMENT)
+    if not isinstance(statement, str):
+        raise ConfigError("breakeven_statement must be text (use \\n for a new line, or \"\" for none)")
     show_chances = raw.get("show_chances", True)
     if not isinstance(show_chances, bool):
         raise ConfigError("show_chances must be true or false")
@@ -119,6 +124,7 @@ def parse_config(raw: dict) -> BotConfig:
         poll_seconds=max(10, int(raw.get("poll_seconds", 30))),
         history=history,
         follow_ups=follow_ups,
+        breakeven_statement=statement,
         show_chances=show_chances,
         chance_prior=chance_prior,
         round_trip_fee_pct=fee,

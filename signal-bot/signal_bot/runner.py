@@ -187,9 +187,10 @@ def process_series(
                         slot["last_signal_ts"] = candle.ts
                         chances = None
                         if pool is not None and cfg.show_chances:
-                            chances, n_trades = pool.estimate(slot["trade"], candle.ts)
+                            chances, n_trades = pool.estimate(slot["trade"], candle.ts, cfg.strategy.be_after_tp1)
                             log.info("%s: hit chance %s from %d finished trades", key, "/".join(f"{c}%" for c in chances), n_trades)
-                        outbox.append({"text": signal_message(symbol, timeframe, venue, slot["trade"], cfg.leverage, chances),
+                        statement = cfg.breakeven_statement if cfg.strategy.be_after_tp1 else None
+                        outbox.append({"text": signal_message(symbol, timeframe, venue, slot["trade"], cfg.leverage, chances, statement),
                                        "ts": candle.ts, "signal": True})
         slot["last_ts"] = candle.ts
     if save:

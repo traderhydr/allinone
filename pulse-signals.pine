@@ -43,6 +43,10 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //  target distance), i.e. no drift) with how this chart's own finished trades went, weighted by the
 //  "weight of the model" input. An estimate from a small sample, not a promise.
 //
+//  Stop to entry after TP1 (on by default): once TP1 is reached the stop moves to the entry price. The tracking,
+//  the results, the hit chances and the alert message follow this switch; the message then carries a short
+//  statement after the leverage line (editable under Message and display).
+//
 //  Alerts: create one alert on this indicator with the condition "Any alert() function call".
 // =====================================================================
 
@@ -74,7 +78,7 @@ tp1p       = input.float(1.0, "TP1 (%)", minval = 0.05, step = 0.1, group = gLvl
 tp2p       = input.float(3.0, "TP2 (%)", minval = 0.05, step = 0.1, group = gLvl)
 tp3p       = input.float(5.0, "TP3 (%)", minval = 0.05, step = 0.1, group = gLvl)
 slp        = input.float(4.0, "Stop (%)", minval = 0.05, step = 0.1, group = gLvl)
-beAfterTP1 = input.bool(false, "Move stop to entry after TP1", group = gLvl)
+beAfterTP1 = input.bool(true, "Move stop to entry after TP1", group = gLvl, tooltip = "After TP1 is reached the stop moves to the entry price. The trade tracking, the results, the hit chances and the message all follow this switch; the message gets the statement set under Message and display.")
 
 gRule = "Skip rules"
 feePct      = input.float(0.10, "Round-trip fee (% of the position)", minval = 0, step = 0.01, group = gRule, tooltip = "Entry plus exit taker fees. Check your own fee tier.")
@@ -97,6 +101,7 @@ zoneColor   = input.color(color.new(color.red, 85), "Dead zone colour", group = 
 
 gMsg = "Message and display"
 showLev     = input.bool(true, "Add the leverage line to the message", group = gMsg)
+beStatement = input.text_area("Trailing Configuration:\nStop: Breakeven -\nTrigger: Target (1)", "Statement added when the stop moves to entry after TP1 (empty = none)", group = gMsg, tooltip = "Added to the alert message after the leverage line, only while 'Move stop to entry after TP1' is on. Edit the wording to match what the program reading your alerts expects.")
 showChance  = input.bool(true, "Add the estimated hit chance to the message", group = gMsg)
 chancePrior = input.int(20, "Hit chance: weight of the simple model (in trades)", minval = 1, group = gMsg)
 levMode     = input.string("Cross", "Margin mode", options = ["Cross", "Isolated"], group = gMsg)
@@ -264,9 +269,8 @@ if tOpen and bar_index > tBar
 fmt(float x) =>
     x >= 1000 ? str.tostring(x, "#.##") : x >= 1 ? str.tostring(x, "#.####") : str.tostring(x, "#.########")
 
-// chance of reaching a target before the stop: simple model blended with this chart's finished trades
-chanceOf(float tpDist, float slDist, int hits) =>
-    float model = slDist / (slDist + tpDist)
+// chance of reaching a target before the trade ends: a simple model blended with this chart's finished trades
+chanceOf(float model, int hits) =>
     float p = (hits + chancePrior * model) / (nRes + chancePrior)
     math.min(99, math.max(1, math.round(p * 100)))
 
@@ -274,7 +278,8 @@ buildMsg(int dir, float entry, float t1, float t2, float t3, float sl, int c1, i
     string pair = str.length(syminfo.basecurrency) > 0 ? syminfo.basecurrency + "/" + syminfo.currency : syminfo.ticker
     string txt = "#" + pair + "\n" + (dir == 1 ? "LONG" : "SHORT") + "\nEntry Targets:\n1) " + fmt(entry) + "\nTake-Profit Targets:\n1) " + fmt(t1) + "\n2) " + fmt(t2) + "\n3) " + fmt(t3) + "\nStop Targets:\n1) " + fmt(sl)
     string withLev = showLev ? txt + "\nLeverage: " + levMode + " (" + str.tostring(levX) + "x)" : txt
-    showChance ? withLev + "\nEst. hit chance: " + str.tostring(c1) + "% / " + str.tostring(c2) + "% / " + str.tostring(c3) + "%" : withLev
+    string withBe = beAfterTP1 and str.length(beStatement) > 0 ? withLev + "\n" + beStatement : withLev
+    showChance ? withBe + "\nEst. hit chance: " + str.tostring(c1) + "% / " + str.tostring(c2) + "% / " + str.tostring(c3) + "%" : withBe
 
 // ---------------------------------------------------------------- accept or ignore a new signal
 int dirNew = rawBuy ? 1 : rawSell ? -1 : 0
@@ -311,10 +316,19 @@ if accepted
     pkLbl := na
     lastSigBar := bar_index
     lastMsgBar := bar_index
+    // no-drift model: a target at distance T with the stop at S is reached with chance S / (S + T); with the stop
+    // moved to entry after TP1, TP2 and TP3 must be reached before price falls back to the entry, so the chances
+    // multiply: p1, p1 x d1/d2, p1 x d1/d3
     float slDist = math.abs(tEntry - tSL)
-    tC1 := chanceOf(math.abs(u1), slDist, k1)
-    tC2 := chanceOf(math.abs(u2), slDist, k2)
-    tC3 := chanceOf(math.abs(u3), slDist, k3)
+    float d1 = math.abs(u1)
+    float d2 = math.abs(u2)
+    float d3 = math.abs(u3)
+    float m1 = slDist / (slDist + d1)
+    float m2 = beAfterTP1 ? m1 * d1 / d2 : slDist / (slDist + d2)
+    float m3 = beAfterTP1 ? m1 * d1 / d3 : slDist / (slDist + d3)
+    tC1 := chanceOf(m1, k1)
+    tC2 := chanceOf(m2, k2)
+    tC3 := chanceOf(m3, k3)
     lastMsg := buildMsg(dirNew, tEntry, tTP1, tTP2, tTP3, tSL, tC1, tC2, tC3)
     if showLines
         lnE := line.new(bar_index, tEntry, bar_index + 1, tEntry, color = color.new(color.blue, 0), style = line.style_solid)
