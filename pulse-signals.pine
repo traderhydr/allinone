@@ -24,6 +24,10 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //
 //  Also draws the 4 WMAs and 4 EMAs (9, 20, 40, 200) and the 11:40-13:50 New York dead zone (drawing only).
 //
+//  Past trades: each finished trade is labelled where it ended (TP3, stop, or reversed by an opposite signal) and
+//  a table lists the latest ones with a summary (trades, win rate, average, total, profit factor). Results close the
+//  position in shares at TP1 / TP2 / TP3, subtract the round-trip fee and include no slippage; percent of position.
+//
 //  Peak profit: a grey label marks the best price each trade reached (percent and, with the leverage line
 //  on, return on margin), and the panel shows the average over finished trades. It measures how far a
 //  trade ran in your favour before it ended, which helps judge where the targets sit. Drawing only.
@@ -77,6 +81,13 @@ feePct      = input.float(0.10, "Round-trip fee (% of the position)", minval = 0
 minTp1Ratio = input.float(1.0, "Skip if TP1 is closer than this many round-trip fees (0 = off)", minval = 0, step = 0.5, group = gRule)
 skipLiq     = input.bool(true, "Skip if the stop is beyond the estimated liquidation", group = gRule, tooltip = "Uses the leverage below; ignored when the leverage line is switched off.")
 maintPct    = input.float(0.5, "Maintenance margin % (liquidation estimate)", minval = 0, maxval = 5, step = 0.1, group = gRule)
+
+gHist = "Past trades"
+showHist    = input.bool(true, "Show the past trades table", group = gHist)
+histRows    = input.int(6, "Trades listed in the table", minval = 1, maxval = 10, group = gHist)
+showOutcome = input.bool(true, "Label each trade's outcome on the chart", group = gHist)
+split1      = input.float(33.3, "Share of the position closed at TP1 (%)", minval = 0, maxval = 100, step = 1, group = gHist)
+split2      = input.float(33.3, "Share closed at TP2 (%)", minval = 0, maxval = 100, step = 1, group = gHist, tooltip = "The rest closes at TP3 or at the stop. Results subtract the round-trip fee and include no slippage.")
 
 gMa = "Moving averages and dead zone"
 showWma     = input.bool(true, "Show the 4 WMAs (9, 20, 40, 200)", group = gMa)
@@ -177,9 +188,33 @@ var line lnT1 = na
 var line lnT2 = na
 var line lnT3 = na
 var float pkPrice = na
+var float tGross = 0.0
+var float tLeft = 1.0
+var aDir = array.new_int()
+var aEntry = array.new_float()
+var aNet = array.new_float()
+var aWhy = array.new_string()
 var label pkLbl = na
 var float sumPeak = 0.0
 var int nPeak = 0
+
+float sp1w = math.min(split1, 100) / 100
+float sp2w = math.min(split2, 100 - math.min(split1, 100)) / 100
+
+// remember a finished trade (for the table) and, optionally, label where it ended
+recordTrade(int dir, float entry, float net, string why, float px) =>
+    array.push(aDir, dir)
+    array.push(aEntry, entry)
+    array.push(aNet, net)
+    array.push(aWhy, why)
+    if array.size(aNet) > 1000
+        array.shift(aDir)
+        array.shift(aEntry)
+        array.shift(aNet)
+        array.shift(aWhy)
+    if showOutcome
+        bool above = (dir == 1) == (net >= 0)
+        label.new(bar_index, px, why + (net >= 0 ? " +" : " ") + str.tostring(net, "0.00") + "%", style = above ? label.style_label_down : label.style_label_up, color = color.new(net >= 0 ? color.green : color.red, 30), textcolor = color.white, size = size.tiny)
 
 float atrV = ta.atr(atrLen)
 float u1 = lvlMode == "ATR" ? atrV * tp1a : close * tp1p / 100
@@ -199,6 +234,8 @@ if tOpen and bar_index > tBar
         k3 += tH3 ? 1 : 0
         sumPeak += tDir * (pkPrice - tEntry) / tEntry * 100
         nPeak += 1
+        tGross += tLeft * tDir * (effSL - tEntry) / tEntry * 100
+        recordTrade(tDir, tEntry, tGross - feePct, "Stop" + (tH2 ? " after TP2" : tH1 ? " after TP1" : ""), effSL)
         tOpen := false
         closedNow := true
     else
@@ -216,11 +253,15 @@ if tOpen and bar_index > tBar
                     label.set_text(pkLbl, pkTxt)
         if not tH1 and (tDir == 1 ? high >= tTP1 : low <= tTP1)
             tH1 := true
+            tGross += sp1w * tDir * (tTP1 - tEntry) / tEntry * 100
+            tLeft -= sp1w
             if beAfterTP1 and not na(lnS)
                 line.set_y1(lnS, tEntry)
                 line.set_y2(lnS, tEntry)
         if not tH2 and (tDir == 1 ? high >= tTP2 : low <= tTP2)
             tH2 := true
+            tGross += sp2w * tDir * (tTP2 - tEntry) / tEntry * 100
+            tLeft -= sp2w
         if not tH3 and (tDir == 1 ? high >= tTP3 : low <= tTP3)
             tH3 := true
             nRes += 1
@@ -229,6 +270,8 @@ if tOpen and bar_index > tBar
             k3 += 1
             sumPeak += tDir * (pkPrice - tEntry) / tEntry * 100
             nPeak += 1
+            tGross += tLeft * tDir * (tTP3 - tEntry) / tEntry * 100
+            recordTrade(tDir, tEntry, tGross - feePct, "TP3", tTP3)
             tOpen := false
             closedNow := true
 
@@ -263,6 +306,11 @@ bool accepted = dirNew != 0 and not na(slNew) and not sameDir and not inCooldown
 bool skipped = dirNew != 0 and not accepted
 
 if accepted
+    if tOpen  // an opposite signal: the old trade is left at this bar's close
+        tGross += tLeft * tDir * (close - tEntry) / tEntry * 100
+        recordTrade(tDir, tEntry, tGross - feePct, "Reversed", close)
+    tGross := 0.0
+    tLeft := 1.0
     tDir := dirNew
     tEntry := close
     tSL := slNew
@@ -324,6 +372,47 @@ if barstate.islast and showPanel
     if showPeak
         string pkStat = nPeak == 0 ? "Peak profit: no finished trades yet" : "Avg peak profit: +" + str.tostring(sumPeak / nPeak, "0.00") + "%" + (showLev ? " (+" + str.tostring(sumPeak / nPeak * levX, "0.0") + "% ROE)" : "") + " over " + str.tostring(nPeak) + " trades"
         table.cell(panel, 0, 2, pkStat, text_color = color.silver, text_halign = text.align_left, text_size = size.small)
+
+// ---------------------------------------------------------------- past trades
+// Each finished trade is closed in the shares set above at TP1 / TP2 / TP3 and the rest at the stop (or, when
+// an opposite signal arrives, at that bar's close), minus the round-trip fee. No slippage. Percent of the position.
+var table hist = table.new(position.bottom_right, 4, 12, bgcolor = color.new(color.black, 15), frame_color = color.new(color.gray, 40), frame_width = 1)
+if barstate.islast and showHist
+    int n = array.size(aNet)
+    int wins = 0
+    float tot = 0.0
+    float gain = 0.0
+    float lost = 0.0
+    if n > 0
+        for i = 0 to n - 1
+            float r = array.get(aNet, i)
+            tot += r
+            if r > 0
+                wins += 1
+                gain += r
+            else
+                lost += -r
+    string head = n == 0 ? "Past trades: none finished yet" : "Past trades: " + str.tostring(n) + " · win " + str.tostring(100.0 * wins / n, "0") + "% · avg " + str.tostring(tot / n, "0.00") + "% · total " + str.tostring(tot, "0.0") + "%" + (lost > 0 ? " · PF " + str.tostring(gain / lost, "0.00") : "")
+    table.cell(hist, 0, 0, head, text_color = color.white, bgcolor = color.new(color.blue, 30), text_halign = text.align_left, text_size = size.small)
+    table.merge_cells(hist, 0, 0, 3, 0)
+    table.cell(hist, 0, 1, "Side", text_color = color.silver, text_size = size.small)
+    table.cell(hist, 1, 1, "Entry", text_color = color.silver, text_size = size.small)
+    table.cell(hist, 2, 1, "Result", text_color = color.silver, text_size = size.small)
+    table.cell(hist, 3, 1, "How it ended", text_color = color.silver, text_halign = text.align_left, text_size = size.small)
+    for k = 0 to histRows - 1
+        int idx = n - 1 - k
+        if idx >= 0
+            float res = array.get(aNet, idx)
+            color rc = res >= 0 ? color.lime : color.red
+            table.cell(hist, 0, 2 + k, array.get(aDir, idx) == 1 ? "LONG" : "SHORT", text_color = color.white, text_size = size.small)
+            table.cell(hist, 1, 2 + k, fmt(array.get(aEntry, idx)), text_color = color.white, text_size = size.small)
+            table.cell(hist, 2, 2 + k, (res >= 0 ? "+" : "") + str.tostring(res, "0.00") + "%", text_color = rc, text_size = size.small)
+            table.cell(hist, 3, 2 + k, array.get(aWhy, idx), text_color = color.white, text_halign = text.align_left, text_size = size.small)
+        else
+            table.cell(hist, 0, 2 + k, "", text_size = size.small)
+            table.cell(hist, 1, 2 + k, "", text_size = size.small)
+            table.cell(hist, 2, 2 + k, "", text_size = size.small)
+            table.cell(hist, 3, 2 + k, "", text_size = size.small)
 
 // ---------------------------------------------------------------- moving averages and dead zone
 // Drawing only: they do not change the signals, the alerts or the messages. Each line has its own
