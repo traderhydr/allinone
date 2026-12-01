@@ -30,6 +30,8 @@ class StrategyConfig:
     tp_pct: Tuple[float, float, float] = (1.0, 3.0, 5.0)
     sl_pct: float = 4.0
     be_after_tp1: bool = False
+    long_signals: bool = True   # take LONG signals
+    short_signals: bool = True  # take SHORT signals; a side that is off is not generated at all (an open trade on the other side is not closed by it)
     # optional trend / momentum confirmation (same kinds of conditions as the Trade Compass Pro indicator)
     confirm: bool = False
     confirm_fast: int = 21
@@ -221,6 +223,10 @@ def analyse(candles: Sequence[Candle], cfg: StrategyConfig) -> Analysis:
         long_ok, short_ok = confirmation(candles, cfg)
         buy = [b and ok for b, ok in zip(buy, long_ok)]
         sell = [x and ok for x, ok in zip(sell, short_ok)]
+    if not cfg.long_signals:
+        buy = [False] * n
+    if not cfg.short_signals:
+        sell = [False] * n
     return Analysis(buy, sell, atr_levels)
 
 

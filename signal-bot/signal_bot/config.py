@@ -72,8 +72,11 @@ def parse_config(raw: dict) -> BotConfig:
                 raise ConfigError(f"strategy.{key} needs exactly 3 values")
             conv[key] = tuple(float(x) for x in conv[key])
     strat = StrategyConfig(**conv)
-    if not isinstance(strat.confirm, bool):
-        raise ConfigError("strategy.confirm must be true or false")
+    for flag in ("confirm", "long_signals", "short_signals", "be_after_tp1", "braid"):
+        if not isinstance(getattr(strat, flag), bool):
+            raise ConfigError(f"strategy.{flag} must be true or false")
+    if not (strat.long_signals or strat.short_signals):
+        raise ConfigError("strategy.long_signals and strategy.short_signals cannot both be false: nothing would ever be posted")
     if strat.confirm:
         if min(strat.confirm_fast, strat.confirm_slow, strat.confirm_rsi, strat.confirm_adx_len) < 1 or strat.confirm_long < 0:
             raise ConfigError("strategy.confirm_* lengths must be positive (confirm_long may be 0 to switch it off)")

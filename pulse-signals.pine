@@ -24,6 +24,11 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //
 //  Also draws the 4 WMAs and 4 EMAs (9, 20, 40, 200) and the 11:40-13:50 New York dead zone (drawing only).
 //
+//  Click or hover: every trade has a label at its entry. Hovering (or tapping) it shows the signal as it was
+//  posted and, once the trade has ended, how it ended, the result, the peak profit, and the money for the margin
+//  entered in the settings (Pine cannot ask for input on a click, so the margin is a setting; change it and
+//  every trade's tooltip updates).
+//
 //  Margin: enter a margin and the panel shows what the latest trade would return for each way it can end (stop,
 //  TP1 then the stop, TP2 then the stop, TP3) and what finished trades actually returned, in money and as a % of
 //  the margin. Position size = margin x leverage; the round-trip fee is subtracted; no slippage or funding.
@@ -57,6 +62,8 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 // ---------------------------------------------------------------- inputs
 gSig = "Signals"
 sens         = input.float(6.0, "Sensitivity (0.5 - 10)", minval = 0.5, maxval = 10, step = 0.1, group = gSig)
+enableLong   = input.bool(true, "Take LONG signals", group = gSig)
+enableShort  = input.bool(true, "Take SHORT signals", group = gSig, tooltip = "Switch one side off to trade only the other. A signal on a disabled side is not generated at all, so with SHORT off an open long is not closed by a short signal; it runs to its targets or its stop.")
 useExpand     = input.bool(true, "Trend expansion filter", group = gSig)
 expStr     = input.int(60, "Trend expansion filter strength", minval = 1, group = gSig)
 cooldownBars = input.int(0, "Cooldown bars after a signal (0 = off)", minval = 0, group = gSig)
@@ -167,8 +174,8 @@ cRsi = ta.rsi(close, cRsiLen)
 longOk = cEmaF > cEmaS and (not useLongEma or close > cEmaL) and cRsi > 50 and cDiP > cDiM and cAdx >= cAdxMin
 shortOk = cEmaF < cEmaS and (not useLongEma or close < cEmaL) and cRsi < 50 and cDiM > cDiP and cAdx >= cAdxMin
 
-rawBuy = bull and (not useExpand or expUp) and (not useConfirm or longOk)
-rawSell = bear and (not useExpand or expDn) and (not useConfirm or shortOk)
+rawBuy = enableLong and bull and (not useExpand or expUp) and (not useConfirm or longOk)
+rawSell = enableShort and bear and (not useExpand or expDn) and (not useConfirm or shortOk)
 
 // ---------------------------------------------------------------- trade state
 var bool tOpen = false
@@ -204,6 +211,7 @@ var int nFin = 0
 var float tGross = 0.0
 var float tLeft = 1.0
 var label pkLbl = na
+var label entryLbl = na
 var float sumPeak = 0.0
 var int nPeak = 0
 
@@ -217,12 +225,27 @@ moneyOf(float pct) =>
 fmtMoney(float x) =>
     (x >= 0 ? "+" : "-") + str.tostring(math.abs(x), "0.00") + " " + syminfo.currency
 
-// label where a finished trade ended, with its result in % of the position (after the round-trip fee)
-labelOutcome(int dir, float net, string why, float px) =>
+// the text shown when a trade's label is hovered or tapped: the signal as posted, how it ended, the result and the
+// peak profit, in % of the position, % on the margin at the chosen leverage, and money for the margin entered
+tradeTip(float net, string why, float peakPct) =>
+    string t = lastMsg + "\n\nEnded: " + why
+    t := t + "\nResult: " + (net >= 0 ? "+" : "") + str.tostring(net, "0.00") + "% of the position, " + (net * levX >= 0 ? "+" : "") + str.tostring(net * levX, "0.0") + "% on margin at " + str.tostring(levX) + "x (after the round-trip fee)"
+    t := t + "\nPeak profit: +" + str.tostring(peakPct, "0.00") + "% of the position, +" + str.tostring(peakPct * levX, "0.0") + "% on margin"
+    if marginAmt > 0
+        t := t + "\n\nWith " + str.tostring(marginAmt, "0.##") + " " + syminfo.currency + " margin (position " + str.tostring(marginAmt * levX, "0.##") + "):\nResult " + fmtMoney(moneyOf(net)) + "\nPeak profit " + fmtMoney(moneyOf(peakPct))
+    else
+        t := t + "\n\nEnter a margin in the settings to see the money."
+    t
+
+// a trade has ended: put its story in the tooltip of its entry label and, optionally, label where it ended
+finishTrade(int dir, float net, string why, float px, float peakPct) =>
+    string tip = tradeTip(net, why, peakPct)
+    if not na(entryLbl)
+        label.set_tooltip(entryLbl, tip)
     if showOutcome
         bool above = (dir == 1) == (net >= 0)
         string money = marginAmt > 0 ? " (" + fmtMoney(moneyOf(net)) + ")" : ""
-        label.new(bar_index, px, why + (net >= 0 ? " +" : " ") + str.tostring(net, "0.00") + "%" + money, style = above ? label.style_label_down : label.style_label_up, color = color.new(net >= 0 ? color.green : color.red, 30), textcolor = color.white, size = size.tiny)
+        label.new(bar_index, px, why + (net >= 0 ? " +" : " ") + str.tostring(net, "0.00") + "%" + money, style = above ? label.style_label_down : label.style_label_up, color = color.new(net >= 0 ? color.green : color.red, 30), textcolor = color.white, size = size.tiny, tooltip = tip)
 
 float atrV = ta.atr(atrLen)
 float u1 = lvlMode == "ATR" ? atrV * tp1a : close * tp1p / 100
@@ -246,7 +269,7 @@ if tOpen and bar_index > tBar
         lastNet := tGross - feePct
         totNet += lastNet
         nFin += 1
-        labelOutcome(tDir, tGross - feePct, "Stop" + (tH2 ? " after TP2" : tH1 ? " after TP1" : ""), effSL)
+        finishTrade(tDir, tGross - feePct, "Stop" + (tH2 ? " after TP2" : tH1 ? " after TP1" : ""), effSL, tDir * (pkPrice - tEntry) / tEntry * 100)
         tOpen := false
         closedNow := true
     else
@@ -285,7 +308,7 @@ if tOpen and bar_index > tBar
             lastNet := tGross - feePct
             totNet += lastNet
             nFin += 1
-            labelOutcome(tDir, tGross - feePct, "TP3", tTP3)
+            finishTrade(tDir, tGross - feePct, "TP3", tTP3, tDir * (pkPrice - tEntry) / tEntry * 100)
             tOpen := false
             closedNow := true
 
@@ -325,7 +348,7 @@ if accepted
         lastNet := tGross - feePct
         totNet += lastNet
         nFin += 1
-        labelOutcome(tDir, tGross - feePct, "Reversed", close)
+        finishTrade(tDir, tGross - feePct, "Reversed", close, tDir * (pkPrice - tEntry) / tEntry * 100)
     tGross := 0.0
     tLeft := 1.0
     tDir := dirNew
@@ -357,6 +380,7 @@ if accepted
     tC2 := chanceOf(m2, k2)
     tC3 := chanceOf(m3, k3)
     lastMsg := buildMsg(dirNew, tEntry, tTP1, tTP2, tTP3, tSL, tC1, tC2, tC3)
+    entryLbl := label.new(bar_index, dirNew == 1 ? low : high, dirNew == 1 ? "LONG" : "SHORT", yloc = dirNew == 1 ? yloc.belowbar : yloc.abovebar, style = dirNew == 1 ? label.style_label_up : label.style_label_down, color = dirNew == 1 ? color.green : color.red, textcolor = color.white, size = size.small, tooltip = lastMsg + "\n\nIn progress. The result, the peak profit and the money appear here when the trade ends.")
     if showLines
         lnE := line.new(bar_index, tEntry, bar_index + 1, tEntry, color = color.new(color.blue, 0), style = line.style_solid)
         lnS := line.new(bar_index, tSL, bar_index + 1, tSL, color = color.new(color.red, 0), style = line.style_dotted)
@@ -375,8 +399,6 @@ if showLines and (tOpen or closedNow) and not na(lnE)
     line.set_x2(lnT3, bar_index)
 
 // ---------------------------------------------------------------- display
-plotshape(accepted and dirNew == 1, "LONG", shape.labelup, location.belowbar, color.new(color.green, 0), text = "LONG", textcolor = color.white, size = size.small)
-plotshape(accepted and dirNew == -1, "SHORT", shape.labeldown, location.abovebar, color.new(color.red, 0), text = "SHORT", textcolor = color.white, size = size.small)
 plotshape(showSkipped and skipped, "Ignored signal", shape.xcross, location.abovebar, color.new(color.gray, 0), size = size.tiny)
 
 var label[] lvlLabels = array.new_label()
@@ -389,6 +411,14 @@ if barstate.islast and showLines and not na(tEntry)
     array.push(lvlLabels, label.new(bar_index + 1, tTP1, "TP1 " + fmt(tTP1) + (showChance ? " · " + str.tostring(tC1) + "%" : "") + (tH1 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
     array.push(lvlLabels, label.new(bar_index + 1, tTP2, "TP2 " + fmt(tTP2) + (showChance ? " · " + str.tostring(tC2) + "%" : "") + (tH2 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
     array.push(lvlLabels, label.new(bar_index + 1, tTP3, "TP3 " + fmt(tTP3) + (showChance ? " · " + str.tostring(tC3) + "%" : "") + (tH3 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
+
+// the open trade's tooltip shows how far it has run so far
+if barstate.islast and tOpen and not na(entryLbl)
+    float pkNow = tDir * (pkPrice - tEntry) / tEntry * 100
+    string progress = lastMsg + "\n\nIn progress. Peak profit so far: +" + str.tostring(pkNow, "0.00") + "% of the position, +" + str.tostring(pkNow * levX, "0.0") + "% on margin at " + str.tostring(levX) + "x"
+    if marginAmt > 0
+        progress := progress + "\nWith " + str.tostring(marginAmt, "0.##") + " " + syminfo.currency + " margin: " + fmtMoney(moneyOf(pkNow)) + " at the peak"
+    label.set_tooltip(entryLbl, progress)
 
 var table panel = table.new(position.top_right, 1, 5, bgcolor = color.new(color.black, 15), frame_color = color.new(color.gray, 40), frame_width = 1)
 if barstate.islast and showPanel

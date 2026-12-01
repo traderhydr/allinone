@@ -154,6 +154,10 @@ Add `--margin 100` to see the totals in money for that margin per trade (positio
 
 How to read it: ignore a timeframe with fewer than about 30 trades; if no timeframe makes money after costs the report says so; and remember it is one slice of the past. The stop is checked before the targets when a candle touches both (pessimistic), targets fill at their price, stops and reversals pay slippage, and an opposite signal closes the old trade at that candle's close. Run it on the server, where Binance is reachable.
 
+## Long and short on/off
+
+`"long_signals"` and `"short_signals"` under `strategy` (both true by default) switch a side off, e.g. `"short_signals": false` to post only longs. A side that is off is not generated at all, so an open long is not closed by a short signal; it runs to its targets or its stop. Both off is rejected. The hit-chance statistics and the backtester follow the same switches. Pulse Signals has the same two options.
+
 ## Optional trend and momentum confirmation
 
 Off by default. With `"confirm": true` under `strategy`, a signal is only posted when the trend and momentum agree with it. A LONG needs the fast EMA (21) above the slow EMA (55), price above the long EMA (200), RSI above 50, +DI above -DI, and ADX at or above 16; a SHORT needs the mirror image. It only ever removes signals, never adds any, and it applies before the repeat protection and the hit-chance statistics, so those follow the filtered signals.

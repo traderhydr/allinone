@@ -136,6 +136,8 @@
     ],
     "sl_pct": 4.0,
     "be_after_tp1": true,
+    "long_signals": true,
+    "short_signals": true,
     "confirm": false,
     "confirm_fast": 21,
     "confirm_slow": 55,
