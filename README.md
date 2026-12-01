@@ -61,6 +61,7 @@ Not compiled or run in TradingView, and not backtested. Expect to fix small comp
 
 - Each message, and each target label, carries an estimated chance of reaching TP1 / TP2 / TP3 before the stop. The indicator uses only this chart's own finished trades (the bot pools all your coins), so the numbers differ from the bot's.
 - **Confirmation** (off by default): tick *Require trend and momentum confirmation* to take only signals that agree with the EMA trend, RSI, +DI/-DI and ADX, the same as the bot's `confirm` setting. Use it to see which signals would disappear before changing the bot.
+- It also draws the 4 WMAs and 4 EMAs (9, 20, 40, 200) and the red 11:40 to 13:50 New York dead zone from `ma-dead-zone.pine`. This is drawing only: it does not filter signals, and it adds no alerts. Each line has a title ("WMA 9", "EMA 200"...) so you can create alerts on crosses between them in TradingView.
 - It draws only the signals the bot would post (`LONG` / `SHORT`), the entry, stop and targets, and a panel with the last signal exactly as it would appear in Telegram. Turn on **Mark signals the bot would ignore** to see the suppressed ones.
 - `alert()` sends the same message in the Cornix layout. Create one alert on the indicator with the condition **Any alert() function call**; leave the alert message as it is.
 - It is separate from `algo-signals.pine`, which is the larger toolbox (dashboard, divergence, QQE and so on) and does not apply the bot's repeat rules.

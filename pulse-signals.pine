@@ -24,6 +24,8 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //  signals for N bars after the previous one. A trade ends at TP3 or at the stop (the stop is checked
 //  first when a bar touches both).
 //
+//  Also draws the 4 WMAs and 4 EMAs (9, 20, 40, 200) and the 11:40-13:50 New York dead zone (drawing only).
+//
 //  Optional confirmation (off by default): a signal is only taken when the EMA trend, RSI side, +DI/-DI
 //  direction and ADX strength agree with it, the same conditions as the bot's "confirm" setting.
 //
@@ -65,6 +67,14 @@ tp2p       = input.float(3.0, "TP2 (%)", minval = 0.05, step = 0.1, group = gLvl
 tp3p       = input.float(5.0, "TP3 (%)", minval = 0.05, step = 0.1, group = gLvl)
 slp        = input.float(4.0, "Stop (%)", minval = 0.05, step = 0.1, group = gLvl)
 beAfterTP1 = input.bool(false, "Move stop to entry after TP1", group = gLvl)
+
+gMa = "Moving averages and dead zone (from MA Dead Zone)"
+showWma     = input.bool(true, "Show the 4 WMAs (9, 20, 40, 200)", group = gMa)
+showEma     = input.bool(true, "Show the 4 EMAs (9, 20, 40, 200)", group = gMa)
+showZone    = input.bool(true, "Shade the midday dead zone", group = gMa)
+zoneSession = input.session("1140-1350", "Dead zone session (New York time)", group = gMa)
+zoneTz      = input.string("America/New_York", "Dead zone time zone", group = gMa)
+zoneColor   = input.color(color.new(color.red, 85), "Dead zone colour", group = gMa)
 
 gMsg = "Message and display"
 showLev     = input.bool(true, "Add the leverage line to the message", group = gMsg)
@@ -272,3 +282,20 @@ if barstate.islast and showPanel
     table.cell(panel, 0, 0, "Last signal, as posted", text_color = color.white, bgcolor = color.new(color.blue, 30), text_size = size.small)
     string age = na(lastMsgBar) ? "" : "\n(" + str.tostring(bar_index - lastMsgBar) + " bars ago" + (tOpen ? ", trade open)" : ", trade closed)")
     table.cell(panel, 0, 1, (lastMsg == "" ? "No signal yet" : lastMsg) + age, text_color = color.white, text_halign = text.align_left, text_size = size.small)
+
+// ---------------------------------------------------------------- moving averages and dead zone
+// Drawing only: they do not change the signals, the alerts or the messages. Each line has its own
+// title so TradingView alerts on crosses between the averages can pick them.
+plot(showWma ? ta.wma(close, 9) : na, "WMA 9", color.blue, 1)
+plot(showWma ? ta.wma(close, 20) : na, "WMA 20", color.orange, 1)
+plot(showWma ? ta.wma(close, 40) : na, "WMA 40", color.green, 1)
+plot(showWma ? ta.wma(close, 200) : na, "WMA 200", color.purple, 2)
+
+plot(showEma ? ta.ema(close, 9) : na, "EMA 9", color.aqua, 1)
+plot(showEma ? ta.ema(close, 20) : na, "EMA 20", color.red, 1)
+plot(showEma ? ta.ema(close, 40) : na, "EMA 40", color.lime, 1)
+plot(showEma ? ta.ema(close, 200) : na, "EMA 200", color.fuchsia, 2)
+
+// 11:40 to 13:50 New York time, Monday to Friday (days 2 to 6 in Pine session strings)
+inZone = timeframe.isintraday and not na(time(timeframe.period, zoneSession + ":23456", zoneTz))
+bgcolor(showZone and inZone ? zoneColor : na, title = "Dead zone")
