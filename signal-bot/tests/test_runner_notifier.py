@@ -79,8 +79,10 @@ class ProcessTests(unittest.TestCase):
         out = self.run_series(series([(100.5, 99.5)] * 3), state, buy_at={101}, replay=5)
         self.assertEqual(len(out), 1)
 
-    def test_too_little_history(self):
-        self.assertEqual(self.run_series(flat(20), {}), [])
+    def test_too_little_history_is_an_error_so_it_backs_off(self):
+        from signal_bot.exchanges import ExchangeError
+        with self.assertRaisesRegex(ExchangeError, "only 20 candles"):
+            self.run_series(flat(20), {})
 
     def test_nan_atr_is_skipped(self):
         def nan_analyse(candles, c):
@@ -241,6 +243,129 @@ class NotifierTests(unittest.TestCase):
                 TelegramNotifier("SECRET-TOKEN", "c").send("x")
         self.assertIn("chat not found", str(cm.exception))
         self.assertNotIn("SECRET-TOKEN", str(cm.exception))
+
+
+class NotifierHardeningTests(unittest.TestCase):
+    def test_dropped_connection_and_bad_json_are_retried_then_queued(self):
+        for exc in (ConnectionResetError("reset"), ValueError("not json")):
+            with mock.patch.object(notifier, "http_post_json", side_effect=exc), mock.patch.object(notifier.time, "sleep"):
+                with self.assertLogs("signal_bot", "WARNING") as logs, self.assertRaises(NotifyError):
+                    TelegramNotifier("SECRET-TOKEN", "c").send("x")
+            self.assertFalse(any("SECRET-TOKEN" in line for line in logs.output))   # the token is never logged
+
+    def test_check_reports_bot_and_chat(self):
+        replies = [(200, {"ok": True, "result": {"username": "my_bot"}}), (200, {"ok": True, "result": {"title": "My Channel"}})]
+        with mock.patch.object(notifier, "http_post_json", side_effect=replies) as post:
+            text = TelegramNotifier("123:ABC", "@chan").check()
+        self.assertEqual(text, "bot @my_bot can see My Channel")
+        self.assertEqual([c.args[0].rsplit("/", 1)[1] for c in post.call_args_list], ["getMe", "getChat"])
+
+    def test_check_explains_the_two_usual_mistakes(self):
+        with mock.patch.object(notifier, "http_post_json", return_value=(401, {})):
+            with self.assertRaisesRegex(NotifyError, "bot token"):
+                TelegramNotifier("bad", "@chan").check()
+        replies = [(200, {"ok": True, "result": {"username": "my_bot"}}), (400, {"description": "Bad Request: chat not found"})]
+        with mock.patch.object(notifier, "http_post_json", side_effect=replies):
+            with self.assertRaisesRegex(NotifyError, "chat not found.*administrator"):
+                TelegramNotifier("t", "@nope").check()
+
+
+class CheckCommandTests(unittest.TestCase):
+    def test_check_reports_ok_and_failed_series_and_exit_code(self):
+        from signal_bot import check
+        cfg = parse_config({"pairs": [{"exchange": "binance", "symbol": "GOODUSDT"}, {"exchange": "binance", "symbol": "DEADUSDT"}]})
+        from signal_bot.exchanges import ExchangeError
+
+        def fake_candles(self, symbol, tf, limit, **kw):
+            if symbol == "DEADUSDT":
+                raise ExchangeError("HTTP 400: Invalid symbol")
+            return flat(200, start_ts=int(__import__("time").time() * 1000) - 200 * TF)
+
+        lines = []
+        with mock.patch("signal_bot.exchanges.BinanceClient.candles", fake_candles), \
+                mock.patch("signal_bot.exchanges.BinanceClient.clock_offset_ms", return_value=120), \
+                mock.patch.object(check.TelegramNotifier, "from_env", side_effect=NotifyError("TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must both be set")):
+            rc = check.run_check(cfg, out=lines.append)
+        text = "\n".join(lines)
+        self.assertEqual(rc, 1)
+        self.assertIn("OK    Binance Futures GOODUSDT 15m: 200 candles", text)
+        self.assertIn("FAIL  Binance Futures DEADUSDT 15m: HTTP 400: Invalid symbol", text)
+        self.assertIn("FAIL  Telegram: TELEGRAM_BOT_TOKEN", text)
+        self.assertIn("clock vs Binance Futures: +0.12s", text)
+        self.assertIn("2 problem(s) found", text)
+
+    def test_check_flags_series_whose_tp1_is_below_the_fee_floor(self):
+        from signal_bot import check
+        cfg = parse_config({"pairs": [{"exchange": "binance", "symbol": "BTCUSDT"}]})
+        lines = []
+        # flat() candles have a 1.0 range on a price of 100, so ATR ~1 and TP1 ~1%; shrink the ATR to trigger the note
+        small = [type(c)(c.ts, 100000, 100010, 99990, 100000, 1.0) for c in flat(200, start_ts=int(__import__("time").time() * 1000) - 200 * TF)]
+        with mock.patch("signal_bot.exchanges.BinanceClient.candles", return_value=small), \
+                mock.patch("signal_bot.exchanges.BinanceClient.clock_offset_ms", return_value=0), \
+                mock.patch.object(check.TelegramNotifier, "from_env", side_effect=NotifyError("skip")):
+            check.run_check(cfg, out=lines.append)
+        self.assertTrue(any("below the 0.10% fee floor" in l for l in lines), lines)
+
+
+class MainLoopTests(unittest.TestCase):
+    """The real loop, stopped the way systemctl stop does it."""
+
+    def setUp(self):
+        import json
+        self.dir = tempfile.TemporaryDirectory()
+        self.cfg_path = os.path.join(self.dir.name, "config.json")
+        json.dump({"pairs": [{"exchange": "binance", "symbol": "BTC-USDT"}], "poll_seconds": 10}, open(self.cfg_path, "w"))
+        self.addCleanup(self.dir.cleanup)
+
+    def test_sigterm_stops_cleanly_and_handlers_are_restored(self):
+        import signal
+        calls = []
+
+        def fake_pass(*a, **kw):
+            calls.append(1)
+            os.kill(os.getpid(), signal.SIGTERM)       # what systemctl stop sends
+            return 0
+        before = signal.getsignal(signal.SIGTERM)
+        with mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "c"}), \
+                mock.patch.object(runner, "run_pass", fake_pass):
+            rc = runner.main(["--config", self.cfg_path])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)                                  # left right after the pass, did not wait 10 s
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        self.assertTrue(os.path.exists(os.path.join(self.dir.name, "state.json")))   # state was saved on the way out
+
+    def test_an_unexpected_error_does_not_end_the_loop(self):
+        import signal
+        calls = []
+
+        def flaky_pass(*a, **kw):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            os.kill(os.getpid(), signal.SIGTERM)
+            return 0
+        real_wait = runner.threading.Event.wait
+        with mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "c"}), \
+                mock.patch.object(runner, "run_pass", flaky_pass), \
+                mock.patch.object(runner.threading.Event, "wait", lambda self, timeout=None: False), \
+                self.assertLogs("signal_bot", "ERROR") as logs:
+            rc = runner.main(["--config", self.cfg_path])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(any("unexpected error during a pass" in line for line in logs.output))
+
+    def test_once_reports_failure_with_exit_code_1(self):
+        with mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "c"}), \
+                mock.patch.object(runner, "run_pass", side_effect=RuntimeError("boom")), \
+                self.assertLogs("signal_bot", "ERROR"):
+            self.assertEqual(runner.main(["--config", self.cfg_path, "--once"]), 1)
+
+    def test_check_flag_runs_the_check_and_never_posts(self):
+        with mock.patch("signal_bot.check.run_check", return_value=0) as rc, \
+                mock.patch.object(notifier, "http_post_json") as post:
+            self.assertEqual(runner.main(["--config", self.cfg_path, "--check"]), 0)
+        rc.assert_called_once()
+        post.assert_not_called()
 
 
 class CliTests(unittest.TestCase):

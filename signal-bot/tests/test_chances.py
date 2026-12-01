@@ -13,6 +13,10 @@ from tests.test_runner_notifier import fake_analyse_factory, series
 STRAT = StrategyConfig()  # ATR mode, TP 1 / 2 / 3 ATR, stop 1.5 ATR
 
 
+def bot_cfg(cooldown=0, **extra):
+    return parse_config({"pairs": [{"exchange": "binance", "symbol": "BTCUSDT"}], "cooldown_bars": cooldown, **extra})
+
+
 def analysis(n, buy=(), sell=(), atr=2.0):
     return Analysis([i in buy for i in range(n)], [i in sell for i in range(n)], [atr] * n)
 
@@ -26,7 +30,7 @@ def candles_with(moves, start=100):
 class SimulateTests(unittest.TestCase):
     def run_sim(self, moves, buy=(), sell=(), cooldown=0):
         c = candles_with(moves)
-        return simulate(c, analysis(len(c), buy, sell), STRAT, cooldown, TF)
+        return simulate(c, analysis(len(c), buy, sell), bot_cfg(cooldown), TF)
 
     def test_trade_reaching_tp2_then_stopped(self):
         # entry 100, ATR 2: stop 97, TPs 102 / 104 / 106
@@ -62,7 +66,7 @@ class SimulateTests(unittest.TestCase):
         moves = [(100.5, 99.5), (100.5, 99.5), (101, 96), (100.5, 99.5), (106.5, 100), (100.5, 99.5)]
         c = candles_with(moves)
         buy, sell = {100, 101, 103}, {105}
-        sim = simulate(c, analysis(len(c), buy, sell), STRAT, 0, TF)
+        sim = simulate(c, analysis(len(c), buy, sell), bot_cfg(), TF)
         cfg = parse_config({"pairs": [{"exchange": "binance", "symbol": "BTCUSDT"}], "follow_ups": True,
                             "max_signal_age_bars": 100, "show_chances": False})
         state, out = {"k": {"last_ts": c[99].ts, "trade": None}}, []

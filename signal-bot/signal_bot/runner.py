@@ -5,7 +5,9 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sys
+import threading
 import time
 from typing import Callable, Dict, List, Optional, Sequence
 
@@ -14,12 +16,11 @@ try:  # single-instance lock; not available on Windows
 except ImportError:  # pragma: no cover
     fcntl = None
 
-from . import trades
+from . import rules, trades
 from .chances import ChancePool, simulate
 from .config import BotConfig, ConfigError, Pair, load_config
-from .exchanges import TIMEFRAME_MS, Candle, ExchangeError, make_client
+from .exchanges import TIMEFRAME_MS, Candle, ExchangeError, RateLimited, make_client
 from .indicators import analyse, levels_at
-from .leverage import est_liquidation, stop_beyond_liquidation
 from .messages import event_message, signal_message
 from .notifier import ConsoleNotifier, NotifyError, TelegramNotifier
 
@@ -43,6 +44,20 @@ def save_state(path: str, state: Dict) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=1)
     os.replace(tmp, path)
+
+
+def series_keys(cfg: BotConfig) -> List[str]:
+    return [f"{p.exchange}:{p.market or '-'}:{p.symbol}:{tf}" for p in cfg.pairs for tf in (p.timeframes or cfg.timeframes)]
+
+
+def prune_state(state: Dict, cfg: BotConfig) -> List[str]:
+    """Forget series that are no longer in the config (and anything still queued for them). Coming back later
+    they start fresh instead of resuming from old progress."""
+    keep = set(series_keys(cfg))
+    gone = [k for k in state if k not in keep]
+    for k in gone:
+        del state[k]
+    return gone
 
 
 def acquire_lock(path: str):
@@ -119,12 +134,11 @@ def process_series(
     and `cfg.cooldown_bars` blocks any new signal for that many candles after the previous one.
     """
     if len(candles) < 60:
-        log.warning("%s: only %d candles, need more history", key, len(candles))
-        return 0
+        raise ExchangeError(f"only {len(candles)} candles available, need at least 60 (new listing?)")
     tf_ms = TIMEFRAME_MS[timeframe]
     analysis = analyse(candles, cfg.strategy)
     if pool is not None and cfg.show_chances:  # feed this series' finished trades to the shared pool
-        pool.update(key, simulate(candles, analysis, cfg.strategy, cfg.cooldown_bars, tf_ms))
+        pool.update(key, simulate(candles, analysis, cfg, tf_ms))
     slot = state.setdefault(key, {})
     if "last_ts" not in slot:
         idx = max(0, len(candles) - 1 - replay)
@@ -165,19 +179,18 @@ def process_series(
             else:
                 lv = levels_at(candle.close, direction, analysis.atr[i], cfg.strategy)
                 if lv.entry == lv.entry and lv.sl == lv.sl:  # skip if ATR was not ready (NaN)
-                    slot["trade"] = trades.open_trade(lv, candle.ts)
-                    slot["last_signal_ts"] = candle.ts
-                    chances = None
-                    if pool is not None and cfg.show_chances:
-                        chances, n_trades = pool.estimate(slot["trade"], candle.ts)
-                        log.info("%s: hit chance %s from %d finished trades", key, "/".join(f"{c}%" for c in chances), n_trades)
-                    outbox.append({"text": signal_message(symbol, timeframe, venue, slot["trade"], cfg.leverage, chances),
-                                   "ts": candle.ts, "signal": True})
-                    if cfg.leverage:
-                        liq = est_liquidation(direction, lv.entry, cfg.leverage)
-                        if stop_beyond_liquidation(direction, lv.sl, liq):
-                            log.warning("%s: stop %.8g is beyond the estimated liquidation %.8g at %s (entry %.8g)",
-                                        key, lv.sl, liq, cfg.leverage.display, lv.entry)
+                    why = rules.reject_reason(lv, cfg)
+                    if why:
+                        log.info("%s: skipping a %s signal: %s", key, "buy" if direction == 1 else "sell", why)
+                    else:
+                        slot["trade"] = trades.open_trade(lv, candle.ts)
+                        slot["last_signal_ts"] = candle.ts
+                        chances = None
+                        if pool is not None and cfg.show_chances:
+                            chances, n_trades = pool.estimate(slot["trade"], candle.ts)
+                            log.info("%s: hit chance %s from %d finished trades", key, "/".join(f"{c}%" for c in chances), n_trades)
+                        outbox.append({"text": signal_message(symbol, timeframe, venue, slot["trade"], cfg.leverage, chances),
+                                       "ts": candle.ts, "signal": True})
         slot["last_ts"] = candle.ts
     if save:
         save()  # state and queued messages hit the disk before anything is sent
@@ -194,9 +207,11 @@ def is_due(slot: Optional[Dict], timeframe: str, now_ms: int) -> bool:
 
 def run_pass(cfg: BotConfig, state: Dict, send: Callable[[str], None], replay: int = 0, clients: Optional[Dict] = None,
              now_ms: Optional[int] = None, backoff: Optional[Dict] = None,
-             save: Optional[Callable[[], None]] = None, pool: Optional[ChancePool] = None) -> int:
-    """One sweep over every pair. A series that fails (unknown or delisted symbol, exchange outage) is
-    retried after 1, 2, 4 ... minutes, up to 1 hour, instead of on every poll."""
+             save: Optional[Callable[[], None]] = None, pool: Optional[ChancePool] = None,
+             should_stop: Optional[Callable[[], bool]] = None) -> int:
+    """One sweep over every pair. A series that fails (unknown or delisted symbol, exchange outage, anything
+    unexpected) is retried after 1, 2, 4 ... minutes, up to 1 hour, instead of on every poll, and never stops
+    the other series. A rate-limit answer also pauses every series on that exchange for the time it asked."""
     clients = clients if clients is not None else {}
     backoff = backoff if backoff is not None else {}
     pool = pool if pool is not None else ChancePool(cfg.chance_prior)
@@ -208,6 +223,8 @@ def run_pass(cfg: BotConfig, state: Dict, send: Callable[[str], None], replay: i
             clients[ckey] = make_client(pair.exchange, pair.market)
         client = clients[ckey]
         for tf in pair.timeframes or cfg.timeframes:
+            if should_stop and should_stop():
+                return sent
             key = f"{pair.exchange}:{pair.market or '-'}:{pair.symbol}:{tf}"
             slot = state.get(key)
             if slot and slot.get("outbox") and not replay:  # messages left over from a failed or interrupted send
@@ -220,15 +237,27 @@ def run_pass(cfg: BotConfig, state: Dict, send: Callable[[str], None], replay: i
                 continue
             if key in backoff and now_ms < backoff[key][1]:
                 continue
+            if ("pause", ckey) in backoff and now_ms < backoff[("pause", ckey)][1]:
+                continue
             try:
                 candles = client.candles(pair.symbol, tf, cfg.history)
                 sent += process_series(key, pair.symbol, tf, client.label, candles, state, cfg, send, replay, save, pool)
                 backoff.pop(key, None)
+            except RateLimited as e:
+                until = now_ms + int(e.retry_after * 1000)
+                backoff[("pause", ckey)] = (0, until)
+                backoff[key] = (backoff.get(key, (0, 0))[0] + 1, until)
+                log.error("%s: %s; pausing %s for %ds", key, e, pair.exchange, e.retry_after)
             except (ExchangeError, NotifyError) as e:
                 fails = backoff.get(key, (0, 0))[0] + 1
                 delay = min(60 * 2 ** (fails - 1), 3600)
                 backoff[key] = (fails, now_ms + delay * 1000)
                 log.error("%s: %s (retrying in %ds)", key, e, delay)
+            except Exception:  # a bug or a bad reply must not take the whole bot down
+                fails = backoff.get(key, (0, 0))[0] + 1
+                delay = min(60 * 2 ** (fails - 1), 3600)
+                backoff[key] = (fails, now_ms + delay * 1000)
+                log.exception("%s: unexpected error (retrying in %ds)", key, delay)
     return sent
 
 
@@ -241,6 +270,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print messages instead of sending to Telegram")
     ap.add_argument("--replay", type=int, default=0, metavar="N", help="treat the last N closed candles as new (use with --dry-run)")
     ap.add_argument("--test-telegram", action="store_true", help="send one test message and exit")
+    ap.add_argument("--check", action="store_true", help="check the config, every symbol, the clock and Telegram without posting, then exit")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -253,6 +283,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1
         print("test message sent")
         return 0
+
+    if args.check:
+        from .check import run_check
+        try:
+            cfg = load_config(args.config)
+        except ConfigError as e:
+            log.error("%s", e)
+            return 2
+        return run_check(cfg)
 
     try:
         cfg = load_config(args.config)
@@ -270,22 +309,40 @@ def main(argv: Optional[List[str]] = None) -> int:
             log.error("another signal_bot is already running with %s; stop it first (e.g. sudo systemctl stop signal-bot)", state_path)
             return 3
     state = {} if args.replay else load_state(state_path)
+    if live:
+        gone = prune_state(state, cfg)
+        if gone:
+            log.info("forgetting %d series that are no longer in the config", len(gone))
     save = (lambda: save_state(state_path, state)) if live else None
     clients: Dict = {}
     backoff: Dict = {}
     pool = ChancePool(cfg.chance_prior)
+    stop = threading.Event()
+    previous = {}
+    if not (args.once or args.replay):  # finish the message in flight, then leave (systemctl stop / Ctrl+C)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous[sig] = signal.signal(sig, lambda *_: stop.set())
     log.info("watching %d pair(s), every %ds%s", len(cfg.pairs), cfg.poll_seconds, " (dry run)" if args.dry_run else "")
+    failed = False
     try:
-        while True:
-            run_pass(cfg, state, notifier.send, args.replay, clients, backoff=backoff, save=save, pool=pool)
-            if live:
-                save_state(state_path, state)
+        while not stop.is_set():
+            try:
+                run_pass(cfg, state, notifier.send, args.replay, clients, backoff=backoff, save=save, pool=pool,
+                         should_stop=stop.is_set)
+                if live:
+                    save_state(state_path, state)
+            except Exception:
+                failed = True
+                log.exception("unexpected error during a pass; carrying on")
             if args.once or args.replay:
-                return 0
-            time.sleep(cfg.poll_seconds)
-    except KeyboardInterrupt:
+                break
+            stop.wait(cfg.poll_seconds)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    if live and not (args.once or args.replay):
         log.info("stopped")
-        return 0
+    return 1 if failed and (args.once or args.replay) else 0
 
 
 if __name__ == "__main__":

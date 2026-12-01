@@ -6,10 +6,10 @@ import unittest
 from unittest import mock
 
 from signal_bot import runner
-from signal_bot.indicators import Analysis  # noqa: F401
+from signal_bot.indicators import Analysis
 from signal_bot.config import parse_config
 from signal_bot.notifier import NotifyError
-from tests.helpers import flat
+from tests.helpers import TF, flat
 from tests.test_runner_notifier import fake_analyse_factory, series
 
 CFG = parse_config({"pairs": [{"exchange": "binance", "symbol": "BTC-USDT"}], "timeframes": ["15m"], "follow_ups": True, "max_signal_age_bars": 100})
@@ -150,16 +150,129 @@ class FollowUpSwitchTests(unittest.TestCase):
         self.assertEqual(len(out2), 2)                   # stopped out in between, so a new BUY is a new trade
 
 
-class LiquidationLogTests(unittest.TestCase):
-    def test_stop_beyond_liquidation_is_logged_but_not_added_to_the_message(self):
-        def wide_atr(candles, c):                      # ATR 5 on price 100: stop 7.5 away, liquidation about 6.2 away
-            n = len(candles)
-            return Analysis([i == 100 for i in range(n)], [False] * n, [5.0] * n)
+class LiquidationRuleTests(unittest.TestCase):
+    """ATR 5 on a price of 100 puts the stop 7.5% away, past the ~6.2% liquidation estimate at 15x."""
+
+    @staticmethod
+    def wide_atr(candles, c):
+        n = len(candles)
+        return Analysis([i == 100 for i in range(n)], [False] * n, [5.0] * n)
+
+    def run_with(self, **extra):
+        cfg = parse_config({"pairs": [{"exchange": "binance", "symbol": "BTC-USDT"}], "max_signal_age_bars": 100, **extra})
         state, out = started(), []
-        with mock.patch.object(runner, "analyse", wide_atr), self.assertLogs("signal_bot", "WARNING") as logs:
-            runner.process_series(KEY, "BTCUSDT", "15m", "v", series([(100.5, 99.5)]), state, CFG, out.append)
-        self.assertIn("beyond the estimated liquidation", logs.output[0])
-        self.assertNotIn("liquidation", out[0])
+        with mock.patch.object(runner, "analyse", self.wide_atr):
+            runner.process_series(KEY, "BTCUSDT", "15m", "v", series([(100.5, 99.5)]), state, cfg, out.append)
+        return state, out
+
+    def test_signal_is_skipped_by_default_and_the_reason_is_logged(self):
+        with self.assertLogs("signal_bot", "INFO") as logs:
+            state, out = self.run_with()
+        self.assertEqual(out, [])
+        self.assertIsNone(state[KEY]["trade"])
+        self.assertTrue(any("beyond the estimated liquidation" in line for line in logs.output))
+
+    def test_it_can_be_switched_off(self):
+        state, out = self.run_with(skip_stop_beyond_liquidation=False)
+        self.assertEqual(len(out), 1)
+        self.assertNotIn("liquidation", out[0])           # the channel text never carries it
+
+    def test_no_check_without_leverage(self):
+        self.assertEqual(len(self.run_with(leverage=None)[1]), 1)
+
+
+class FeeRuleTests(unittest.TestCase):
+    """ATR 0.05 on a price of 100: TP1 is only 0.05% away, below the 0.10% round-trip fee."""
+
+    @staticmethod
+    def tiny_atr(candles, c):
+        n = len(candles)
+        return Analysis([i == 100 for i in range(n)], [False] * n, [0.05] * n)
+
+    def run_with(self, **extra):
+        cfg = parse_config({"pairs": [{"exchange": "binance", "symbol": "BTC-USDT"}], "max_signal_age_bars": 100, **extra})
+        state, out = started(), []
+        with mock.patch.object(runner, "analyse", self.tiny_atr):
+            runner.process_series(KEY, "BTCUSDT", "15m", "v", series([(100.5, 99.5)]), state, cfg, out.append)
+        return state, out
+
+    def test_signal_whose_tp1_cannot_pay_the_fees_is_skipped(self):
+        with self.assertLogs("signal_bot", "INFO") as logs:
+            state, out = self.run_with()
+        self.assertEqual(out, [])
+        self.assertIsNone(state[KEY]["trade"])
+        self.assertIsNone(state[KEY].get("last_signal_ts"))   # a skipped signal does not start a cooldown
+        self.assertTrue(any("could not even pay the fees" in line for line in logs.output))
+
+    def test_off_when_the_ratio_is_zero(self):
+        self.assertEqual(len(self.run_with(min_tp1_fee_ratio=0)[1]), 1)
+
+    def test_a_higher_fee_or_ratio_is_stricter(self):
+        ok = self.run_with(round_trip_fee_pct=0.04)            # TP1 0.05% >= 0.04%
+        self.assertEqual(len(ok[1]), 1)
+        with self.assertLogs("signal_bot", "INFO"):
+            self.assertEqual(self.run_with(round_trip_fee_pct=0.04, min_tp1_fee_ratio=2)[1], [])
+
+    def test_hit_chance_statistics_use_the_same_rules(self):
+        from signal_bot.chances import simulate
+        c = candles_for_sim()
+        cfg = parse_config({"pairs": [{"exchange": "binance", "symbol": "X"}]})
+        an = Analysis([i == 100 for i in range(len(c))], [False] * len(c), [0.05] * len(c))
+        self.assertEqual(simulate(c, an, cfg, TF), [])
+
+
+def candles_for_sim():
+    return series([(100.5, 99.5), (103, 99.99), (110, 100)])
+
+
+class RobustnessTests(unittest.TestCase):
+    CFG2 = parse_config({"pairs": [{"exchange": "binance", "symbol": "BADUSDT"}, {"exchange": "binance", "symbol": "GOODUSDT"}]})
+
+    class Mixed:
+        label = "Fake"
+
+        def __init__(self, bad_exc):
+            self.bad_exc = bad_exc
+
+        def candles(self, symbol, tf, limit):
+            if symbol == "BADUSDT":
+                raise self.bad_exc
+            return flat(100)
+
+    def run_pass(self, exc, backoff=None):
+        state = {}
+        backoff = {} if backoff is None else backoff
+        runner.run_pass(self.CFG2, state, lambda m: None, clients={("binance", None): self.Mixed(exc)}, now_ms=0, backoff=backoff)
+        return state, backoff
+
+    def test_unexpected_exceptions_are_contained_and_other_series_still_run(self):
+        for exc in (ValueError("bad float"), KeyError("x"), OSError("socket reset"), ZeroDivisionError()):
+            with self.assertLogs("signal_bot", "ERROR"):
+                state, backoff = self.run_pass(exc)
+            self.assertEqual(list(state), ["binance:-:GOODUSDT:15m"], msg=repr(exc))
+            self.assertEqual(backoff["binance:-:BADUSDT:15m"][0], 1)
+
+    def test_rate_limit_pauses_the_whole_exchange(self):
+        from signal_bot.exchanges import RateLimited
+        with self.assertLogs("signal_bot", "ERROR"):
+            state, backoff = self.run_pass(RateLimited("HTTP 429", 120))
+        self.assertEqual(state, {})                                # GOODUSDT was never asked
+        self.assertEqual(backoff[("pause", ("binance", None))][1], 120_000)
+
+    def test_a_stop_request_ends_the_pass_early(self):
+        state = {}
+        runner.run_pass(self.CFG2, state, lambda m: None, clients={("binance", None): self.Mixed(ValueError())}, now_ms=0,
+                        backoff={}, should_stop=lambda: True)
+        self.assertEqual(state, {})
+
+
+class PruneStateTests(unittest.TestCase):
+    def test_removed_series_are_forgotten(self):
+        cfg = parse_config({"pairs": [{"exchange": "binance", "symbol": "BTCUSDT"}]})
+        state = {"binance:-:BTCUSDT:15m": {"last_ts": 1}, "binance:-:OLDUSDT:15m": {"last_ts": 1, "outbox": [{"text": "x", "ts": 1, "signal": True}]}}
+        self.assertEqual(runner.prune_state(state, cfg), ["binance:-:OLDUSDT:15m"])
+        self.assertEqual(list(state), ["binance:-:BTCUSDT:15m"])
+        self.assertEqual(runner.series_keys(cfg), ["binance:-:BTCUSDT:15m"])
 
 
 class DeliveryTests(unittest.TestCase):

@@ -30,6 +30,9 @@ class BotConfig:
     follow_ups: bool = False  # also post 'TP hit' / 'Stop hit' messages; off by default (auto-trading bots read the channel)
     show_chances: bool = True  # add 'Est. hit chance' to each signal
     chance_prior: int = 20  # weight of the simple model against past trades, in trades
+    round_trip_fee_pct: float = 0.10  # entry + exit taker fees as % of position (check your own fee tier)
+    min_tp1_fee_ratio: float = 1.0  # skip signals whose TP1 is closer than this many round-trip fees (0 = off)
+    skip_stop_beyond_liquidation: bool = True  # skip signals whose stop lies past the estimated liquidation
     max_signal_age_bars: int = 1  # never post a signal more than this many candles old (e.g. after downtime)
     cooldown_bars: int = 0  # ignore new signals for this many candles after the previous one on the same series
     strategy: StrategyConfig = field(default_factory=StrategyConfig)
@@ -91,6 +94,13 @@ def parse_config(raw: dict) -> BotConfig:
     chance_prior = int(raw.get("chance_prior", 20))
     if chance_prior < 1:
         raise ConfigError("chance_prior must be at least 1")
+    fee = float(raw.get("round_trip_fee_pct", 0.10))
+    ratio = float(raw.get("min_tp1_fee_ratio", 1.0))
+    if fee < 0 or ratio < 0:
+        raise ConfigError("round_trip_fee_pct and min_tp1_fee_ratio cannot be negative")
+    skip_liq = raw.get("skip_stop_beyond_liquidation", True)
+    if not isinstance(skip_liq, bool):
+        raise ConfigError("skip_stop_beyond_liquidation must be true or false")
     max_age = int(raw.get("max_signal_age_bars", 1))
     if max_age < 0:
         raise ConfigError("max_signal_age_bars cannot be negative")
@@ -100,6 +110,9 @@ def parse_config(raw: dict) -> BotConfig:
     history = int(raw.get("history", 500))
     if history < 100:
         raise ConfigError("history must be at least 100 candles (the indicators need warm-up)")
+    if strat.confirm and strat.confirm_long and history < strat.confirm_long + 100:
+        raise ConfigError(f"history ({history}) is too short for confirm_long={strat.confirm_long}; "
+                          f"use at least {strat.confirm_long + 100} or set confirm_long to 0")
     return BotConfig(
         pairs=pairs,
         timeframes=[_tf(t) for t in raw.get("timeframes", ["15m"])],
@@ -108,6 +121,9 @@ def parse_config(raw: dict) -> BotConfig:
         follow_ups=follow_ups,
         show_chances=show_chances,
         chance_prior=chance_prior,
+        round_trip_fee_pct=fee,
+        min_tp1_fee_ratio=ratio,
+        skip_stop_beyond_liquidation=skip_liq,
         max_signal_age_bars=max_age,
         cooldown_bars=cooldown,
         strategy=strat,

@@ -18,9 +18,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Sequence, Tuple
 
-from . import trades
+from . import rules, trades
+from .config import BotConfig
 from .exchanges import Candle
-from .indicators import Analysis, StrategyConfig, levels_at
+from .indicators import Analysis, levels_at
 
 
 @dataclass(frozen=True)
@@ -31,11 +32,12 @@ class Outcome:
     hits: Tuple[bool, bool, bool]  # which of TP1..TP3 were reached before the trade ended
 
 
-def simulate(candles: Sequence[Candle], analysis: Analysis, strategy: StrategyConfig, cooldown_bars: int,
-             tf_ms: int) -> List[Outcome]:
+def simulate(candles: Sequence[Candle], analysis: Analysis, cfg: BotConfig, tf_ms: int) -> List[Outcome]:
     """Replay the signal rules over `candles` and return every trade that finished (stop or TP3).
     Same rules as the live bot: a same-direction signal while a trade is open is ignored, an opposite one
-    replaces it (the replaced trade is not counted), and the cooldown applies."""
+    replaces it (the replaced trade is not counted), the cooldown applies, and so do the fee and
+    liquidation checks."""
+    strategy = cfg.strategy
     out: List[Outcome] = []
     trade = None
     last_sig = None
@@ -49,10 +51,10 @@ def simulate(candles: Sequence[Candle], analysis: Analysis, strategy: StrategyCo
             d = 1 if analysis.buy[i] else -1
             if trade and trade["dir"] == d:
                 continue
-            if last_sig is not None and c.ts - last_sig < cooldown_bars * tf_ms:
+            if last_sig is not None and c.ts - last_sig < cfg.cooldown_bars * tf_ms:
                 continue
             lv = levels_at(c.close, d, analysis.atr[i], strategy)
-            if lv.entry == lv.entry and lv.sl == lv.sl:  # skip while ATR is not ready
+            if lv.entry == lv.entry and lv.sl == lv.sl and rules.reject_reason(lv, cfg) is None:  # also skips while ATR is not ready
                 trade = trades.open_trade(lv, c.ts)
                 last_sig = c.ts
     return out
