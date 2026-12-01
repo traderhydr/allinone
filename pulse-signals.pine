@@ -26,6 +26,10 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //
 //  Also draws the 4 WMAs and 4 EMAs (9, 20, 40, 200) and the 11:40-13:50 New York dead zone (drawing only).
 //
+//  Peak profit: a grey label marks the best price each trade reached (percent and, with the leverage line
+//  on, return on margin), and the panel shows the average over finished trades. It measures how far a
+//  trade ran in your favour before it ended, which helps judge where the targets sit. Drawing only.
+//
 //  Optional confirmation (off by default): a signal is only taken when the EMA trend, RSI side, +DI/-DI
 //  direction and ADX strength agree with it, the same conditions as the bot's "confirm" setting.
 //
@@ -85,6 +89,7 @@ levX        = input.int(15, "Leverage (x)", minval = 1, maxval = 125, group = gM
 showLines   = input.bool(true, "Draw entry / stop / targets", group = gMsg)
 showPanel   = input.bool(true, "Show the last signal as it would be posted", group = gMsg)
 showSkipped = input.bool(false, "Mark signals the bot would ignore", group = gMsg)
+showPeak    = input.bool(true, "Show peak profit labels and the average in the panel", group = gMsg)
 
 // ---------------------------------------------------------------- signal engine
 // Range supertrend from Infinity Algo: band half-width = factor * 2 * (high - low)
@@ -165,6 +170,10 @@ var line lnS = na
 var line lnT1 = na
 var line lnT2 = na
 var line lnT3 = na
+var float pkPrice = na
+var label pkLbl = na
+var float sumPeak = 0.0
+var int nPeak = 0
 
 float atrV = ta.atr(atrLen)
 float u1 = lvlMode == "ATR" ? atrV * tp1a : close * tp1p / 100
@@ -182,9 +191,23 @@ if tOpen and bar_index > tBar
         k1 += tH1 ? 1 : 0
         k2 += tH2 ? 1 : 0
         k3 += tH3 ? 1 : 0
+        sumPeak += tDir * (pkPrice - tEntry) / tEntry * 100
+        nPeak += 1
         tOpen := false
         closedNow := true
     else
+        // peak profit: the furthest price went in the trade's favour; a bar that hit the stop is not counted
+        // because the stop is assumed to be hit first
+        if (tDir == 1 ? high > pkPrice : low < pkPrice)
+            pkPrice := tDir == 1 ? high : low
+            if showPeak
+                float pkPct = tDir * (pkPrice - tEntry) / tEntry * 100
+                string pkTxt = "Peak +" + str.tostring(pkPct, "0.00") + "%" + (showLev ? " · +" + str.tostring(pkPct * levX, "0.0") + "% ROE" : "")
+                if na(pkLbl)
+                    pkLbl := label.new(bar_index, pkPrice, pkTxt, style = tDir == 1 ? label.style_label_down : label.style_label_up, color = color.new(color.gray, 20), textcolor = color.white, size = size.tiny)
+                else
+                    label.set_xy(pkLbl, bar_index, pkPrice)
+                    label.set_text(pkLbl, pkTxt)
         if not tH1 and (tDir == 1 ? high >= tTP1 : low <= tTP1)
             tH1 := true
             if beAfterTP1 and not na(lnS)
@@ -198,6 +221,8 @@ if tOpen and bar_index > tBar
             k1 += tH1 ? 1 : 0
             k2 += tH2 ? 1 : 0
             k3 += 1
+            sumPeak += tDir * (pkPrice - tEntry) / tEntry * 100
+            nPeak += 1
             tOpen := false
             closedNow := true
 
@@ -237,6 +262,8 @@ if accepted
     tH3 := false
     tOpen := true
     tBar := bar_index
+    pkPrice := close
+    pkLbl := na
     lastSigBar := bar_index
     lastMsgBar := bar_index
     float slDist = math.abs(tEntry - tSL)
@@ -277,11 +304,14 @@ if barstate.islast and showLines and not na(tEntry)
     array.push(lvlLabels, label.new(bar_index + 1, tTP2, "TP2 " + fmt(tTP2) + (showChance ? " · " + str.tostring(tC2) + "%" : "") + (tH2 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
     array.push(lvlLabels, label.new(bar_index + 1, tTP3, "TP3 " + fmt(tTP3) + (showChance ? " · " + str.tostring(tC3) + "%" : "") + (tH3 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
 
-var table panel = table.new(position.top_right, 1, 2, bgcolor = color.new(color.black, 15), frame_color = color.new(color.gray, 40), frame_width = 1)
+var table panel = table.new(position.top_right, 1, 3, bgcolor = color.new(color.black, 15), frame_color = color.new(color.gray, 40), frame_width = 1)
 if barstate.islast and showPanel
     table.cell(panel, 0, 0, "Last signal, as posted", text_color = color.white, bgcolor = color.new(color.blue, 30), text_size = size.small)
     string age = na(lastMsgBar) ? "" : "\n(" + str.tostring(bar_index - lastMsgBar) + " bars ago" + (tOpen ? ", trade open)" : ", trade closed)")
     table.cell(panel, 0, 1, (lastMsg == "" ? "No signal yet" : lastMsg) + age, text_color = color.white, text_halign = text.align_left, text_size = size.small)
+    if showPeak
+        string pkStat = nPeak == 0 ? "Peak profit: no finished trades yet" : "Avg peak profit: +" + str.tostring(sumPeak / nPeak, "0.00") + "%" + (showLev ? " (+" + str.tostring(sumPeak / nPeak * levX, "0.0") + "% ROE)" : "") + " over " + str.tostring(nPeak) + " trades"
+        table.cell(panel, 0, 2, pkStat, text_color = color.silver, text_halign = text.align_left, text_size = size.small)
 
 // ---------------------------------------------------------------- moving averages and dead zone
 // Drawing only: they do not change the signals, the alerts or the messages. Each line has its own
