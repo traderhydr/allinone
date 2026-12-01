@@ -21,7 +21,7 @@ from typing import Dict, List, Sequence, Tuple
 from . import rules, trades
 from .config import BotConfig
 from .exchanges import Candle
-from .indicators import Analysis, levels_at
+from .indicators import Analysis
 
 
 @dataclass(frozen=True)
@@ -49,12 +49,8 @@ def simulate(candles: Sequence[Candle], analysis: Analysis, cfg: BotConfig, tf_m
                 trade = None
         if analysis.buy[i] or analysis.sell[i]:
             d = 1 if analysis.buy[i] else -1
-            if trade and trade["dir"] == d:
-                continue
-            if last_sig is not None and c.ts - last_sig < cfg.cooldown_bars * tf_ms:
-                continue
-            lv = levels_at(c.close, d, analysis.atr[i], strategy)
-            if lv.entry == lv.entry and lv.sl == lv.sl and rules.reject_reason(lv, cfg) is None:  # also skips while ATR is not ready
+            lv = rules.new_levels(trade["dir"] if trade else None, last_sig, c.ts, c.close, d, analysis.atr[i], cfg, tf_ms)
+            if lv:
                 trade = trades.open_trade(lv, c.ts)
                 last_sig = c.ts
     return out

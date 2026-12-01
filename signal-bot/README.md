@@ -26,13 +26,13 @@ It uses public market data only. **It needs no exchange API keys, and it places 
 
 ## What it covers
 
-Ported from `algo-signals.pine`: the Infinity Algo range supertrend, the McGinley Braid filter, and the UT Bot-style ATR trade levels with TP/stop tracking. The structure, volume profile, divergence, QQE, Vix Fix, VWAP CCI, CPR and matrix parts stay in TradingView.
+Ported from the Infinity Algo range supertrend, the McGinley Braid filter, and the UT Bot-style ATR trade levels with TP/stop tracking. The structure, volume profile, divergence, QQE, Vix Fix, VWAP CCI, CPR and matrix parts stay in TradingView.
 
 Signals are computed only on **closed** candles, so a message never appears and then disappears.
 
 ## Leverage (15x cross by default)
 
-The signal message ends with a `Leverage: Cross (15x)` line, and the target / stop follow-up messages show the **return on margin** (ROE) at that price. The bot also estimates the liquidation price and writes a warning to its log (not to the channel) when a signal's stop is beyond it: `journalctl -u signal-bot | grep liquidation`. Set the leverage in `config.json`:
+The signal message ends with a `Leverage: Cross (15x)` line, and the target / stop follow-up messages show the **return on margin** (ROE) at that price. The bot also estimates the liquidation price and, by default, **skips a signal whose stop lies beyond it** (the position would be liquidated before the stop could act); see "Skip rules" below. Set the leverage in `config.json`:
 
 ```json
 "leverage": {"x": 15, "mode": "cross", "maintenance_pct": 0.5}
@@ -66,6 +66,12 @@ This is **display only**. The bot never sets leverage or margin mode on the exch
 ## Try it, then run it
 
 ```bash
+python3 -m signal_bot --check
+```
+
+is a read-only health check: it validates the config, fetches every symbol (reporting the ones the exchange rejects), compares this machine's clock with the exchange, estimates the signals per day and the TP1 distance for each coin, and verifies the Telegram token and that the bot can see the channel. Nothing is posted. Fix whatever it reports before going further.
+
+```bash
 python3 -m signal_bot --test-telegram
 ```
 
@@ -83,23 +89,50 @@ python3 -m signal_bot
 
 runs for real. On first start it records the latest candle and sends nothing, so old signals are never replayed. State is kept in `state.json`, so a restart does not repeat messages.
 
-To keep it running, use `tmux`/`screen`, or a systemd service:
+To keep it running, use a systemd service. Put the credentials in a private file (`chmod 600 .env`, lines `TELEGRAM_BOT_TOKEN=...` and `TELEGRAM_CHAT_ID=...`) rather than in the unit:
 
 ```ini
 [Unit]
 Description=Algo signal bot
 After=network-online.target
+Wants=network-online.target
 
 [Service]
+User=youruser
 WorkingDirectory=/path/to/allinone/signal-bot
-Environment=TELEGRAM_BOT_TOKEN=...
-Environment=TELEGRAM_CHAT_ID=@yourchannelname
-ExecStart=/usr/bin/python3 -m signal_bot
+EnvironmentFile=/path/to/allinone/signal-bot/.env
+ExecStart=/usr/bin/python3 -m signal_bot --config config.json
 Restart=always
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+`systemctl stop` (SIGTERM) and Ctrl+C finish the message being sent and exit cleanly.
+
+## Skip rules: fees and liquidation
+
+Two checks decide whether a signal is worth posting. Both are on by default, apply the same way in the live bot, the hit-chance statistics and the backtester, and log the reason (`journalctl -u signal-bot | grep skipping`):
+
+- **Fee floor:** skip a signal whose TP1 is closer to the entry than `min_tp1_fee_ratio` x `round_trip_fee_pct` (defaults 1.0 x 0.10%): a target that cannot even pay the fees is a loss waiting to happen. Set `round_trip_fee_pct` to your real taker fees for entry plus exit; set the ratio to 0 to turn the check off, or to 2-3 to demand more room.
+- **Liquidation:** skip a signal whose stop lies beyond the estimated liquidation price at your leverage (`skip_stop_beyond_liquidation`, default true). Posting it to an auto-trader would mean the stop never gets a chance.
+
+```json
+"round_trip_fee_pct": 0.10, "min_tp1_fee_ratio": 1.0, "skip_stop_beyond_liquidation": true
+```
+
+`--check` shows each coin's typical TP1 distance and flags the ones below the fee floor.
+
+## Backtesting
+
+```bash
+python3 -m signal_bot.backtest --config config.json --days 60 --timeframes 15m,1h,4h
+```
+
+downloads real history (page by page, so it works for months), runs the **same rules as the live bot** over it and reports, per timeframe: trades, win rate, average net % per trade after fees and slippage, profit factor, total, max drawdown, how often TP1 / TP2 / TP3 were reached, and how many signals the rules skipped. Add `--per-symbol` to see each coin, `--symbols BTCUSDT,ETHUSDT` to test fewer, `--fee 0.05` (per side, %) and `--slippage 0.02` to match your costs, and `--split 50,30,20` for how the position is closed at TP1 / TP2 / TP3 (default thirds).
+
+How to read it: ignore a timeframe with fewer than about 30 trades; if no timeframe makes money after costs the report says so; and remember it is one slice of the past. The stop is checked before the targets when a candle touches both (pessimistic), targets fill at their price, stops and reversals pay slippage, and an opposite signal closes the old trade at that candle's close. Run it on the server, where Binance is reachable.
 
 ## Optional trend and momentum confirmation
 
@@ -156,12 +189,20 @@ Two limits: if the process dies in the instant after Telegram delivered a messag
 - If the bot is offline, it catches up on the missed candles when it restarts to keep its trade tracking right, but it does **not** post old signals: anything more than `max_signal_age_bars` candles old (default 1) is skipped and logged. Otherwise an auto-trading bot reading the channel would enter at a price from hours ago.
 - An opposite signal replaces the open trade without a message for the old one.
 
+## Reliability
+
+- One series failing (a delisted symbol, an exchange error, a malformed candle, any unexpected exception) is logged, retried after 1, 2, 4 ... minutes up to an hour, and never stops the others or the loop.
+- A rate-limit answer (HTTP 429 / 418) is not retried; every series on that exchange pauses for the `Retry-After` time.
+- On Binance the closed-candle test uses the exchange's clock (corrected hourly, with a warning if this machine's clock is off by more than 5 s), so a clock running ahead cannot turn a forming candle into a signal.
+- Invalid candles (zero or non-finite prices, a high below the low, duplicate timestamps) are dropped before the indicators see them.
+- Series removed from the config are forgotten at start-up, so adding one back later starts clean.
+
 ## Tests
 
 ```bash
 cd signal-bot && python3 -m unittest discover -s tests -t .
 ```
 
-The tests use fixtures for the exchange responses and a mocked Telegram. **The bot has not been run against the live Binance, BloFin or Telegram APIs.** Run the dry run above first.
+The tests use fixtures for the exchange responses and a mocked Telegram. **The bot has not been run against the live Binance, BloFin or Telegram APIs from where it was written;** run `--check` first.
 
 Not financial advice.

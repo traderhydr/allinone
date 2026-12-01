@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Optional
 
 from .config import BotConfig
-from .indicators import Levels
+from .indicators import Levels, levels_at
 from .leverage import est_liquidation, stop_beyond_liquidation
 
 
@@ -23,3 +23,17 @@ def reject_reason(lv: Levels, cfg: BotConfig) -> Optional[str]:
             return (f"the stop ({lv.sl:.8g}) is beyond the estimated liquidation price ({liq:.8g}) at "
                     f"{cfg.leverage.display}, so the position would be liquidated before the stop")
     return None
+
+
+def new_levels(open_dir: Optional[int], last_signal_ts: Optional[int], candle_ts: int, close: float, direction: int,
+               atr: float, cfg: BotConfig, tf_ms: int) -> Optional[Levels]:
+    """Levels for a signal that should become a trade, or None when it is ignored: a repeat of the direction
+    already open, inside the cooldown, ATR not ready, or rejected by `reject_reason`."""
+    if open_dir == direction:
+        return None
+    if last_signal_ts is not None and candle_ts - last_signal_ts < cfg.cooldown_bars * tf_ms:
+        return None
+    lv = levels_at(close, direction, atr, cfg.strategy)
+    if not (lv.entry == lv.entry and lv.sl == lv.sl):
+        return None
+    return None if reject_reason(lv, cfg) else lv
