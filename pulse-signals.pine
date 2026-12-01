@@ -56,7 +56,10 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //  the results, the hit chances and the alert message follow this switch; the message then carries a short
 //  statement after the leverage line (editable under Message and display).
 //
-//  Alerts: create one alert on this indicator with the condition "Any alert() function call".
+//  Alerts: either create one alert with the condition "Any alert() function call" (the full signal message, LONG and
+//  SHORT together), or pick "LONG signal", "SHORT signal" or "LONG or SHORT signal" by name for separate alerts,
+//  plus "TP1 reached", "TP2 reached", "TP3 reached", "Stop hit" and "Reversed". Use one of the two ways per purpose.
+//  Set the frequency to "Once Per Bar Close".
 // =====================================================================
 
 // ---------------------------------------------------------------- inputs
@@ -255,6 +258,11 @@ float uS = lvlMode == "ATR" ? atrV * sla : close * slp / 100
 
 // follow the open trade first (the stop is checked before the targets)
 bool closedNow = false
+bool evStop = false
+bool evTp1 = false
+bool evTp2 = false
+bool evTp3 = false
+bool evRev = false
 if tOpen and bar_index > tBar
     float effSL = beAfterTP1 and tH1 ? tEntry : tSL
     bool stopped = tDir == 1 ? low <= effSL : high >= effSL
@@ -271,6 +279,7 @@ if tOpen and bar_index > tBar
         nFin += 1
         finishTrade(tDir, tGross - feePct, "Stop" + (tH2 ? " after TP2" : tH1 ? " after TP1" : ""), effSL, tDir * (pkPrice - tEntry) / tEntry * 100)
         tOpen := false
+        evStop := true
         closedNow := true
     else
         // peak profit: the furthest price went in the trade's favour; a bar that hit the stop is not counted
@@ -287,6 +296,7 @@ if tOpen and bar_index > tBar
                     label.set_text(pkLbl, pkTxt)
         if not tH1 and (tDir == 1 ? high >= tTP1 : low <= tTP1)
             tH1 := true
+            evTp1 := true
             tGross += sp1w * tDir * (tTP1 - tEntry) / tEntry * 100
             tLeft -= sp1w
             if beAfterTP1 and not na(lnS)
@@ -294,10 +304,12 @@ if tOpen and bar_index > tBar
                 line.set_y2(lnS, tEntry)
         if not tH2 and (tDir == 1 ? high >= tTP2 : low <= tTP2)
             tH2 := true
+            evTp2 := true
             tGross += sp2w * tDir * (tTP2 - tEntry) / tEntry * 100
             tLeft -= sp2w
         if not tH3 and (tDir == 1 ? high >= tTP3 : low <= tTP3)
             tH3 := true
+            evTp3 := true
             nRes += 1
             k1 += tH1 ? 1 : 0
             k2 += tH2 ? 1 : 0
@@ -344,6 +356,7 @@ bool skipped = dirNew != 0 and not accepted
 
 if accepted
     if tOpen  // an opposite signal: the old trade is left at this bar's close
+        evRev := true
         tGross += tLeft * tDir * (close - tEntry) / tEntry * 100
         lastNet := tGross - feePct
         totNet += lastNet
@@ -444,6 +457,30 @@ if barstate.islast and showPanel
     if marginAmt > 0
         string resTxt = nFin == 0 ? "Finished trades: none yet" : "Last finished: " + fmtMoney(moneyOf(lastNet)) + " (" + (lastNet * levX >= 0 ? "+" : "") + str.tostring(lastNet * levX, "0.0") + "% of margin)\nAll " + str.tostring(nFin) + " finished: " + fmtMoney(moneyOf(totNet)) + " (" + (totNet * levX >= 0 ? "+" : "") + str.tostring(totNet * levX, "0.0") + "% of margin)"
         table.cell(panel, 0, 4, resTxt, text_color = color.silver, text_halign = text.align_left, text_size = size.small)
+
+// ---------------------------------------------------------------- alerts
+// Two ways to be alerted; use one of them per purpose, or you will be told twice:
+//  1. "Any alert() function call": the full multi-line signal message, for LONG and SHORT alike (see above).
+//  2. The conditions below, picked by name in the alert dialog, so LONG and SHORT can be separate alerts with
+//     their own notification or webhook. Their messages carry the plan through hidden plots.
+// Set the alert's frequency to "Once Per Bar Close". Every condition below is also guarded by barstate.isconfirmed.
+plot(tEntry, "Entry", display = display.none)
+plot(tSL, "Stop", display = display.none)
+plot(tTP1, "TP1", display = display.none)
+plot(tTP2, "TP2", display = display.none)
+plot(tTP3, "TP3", display = display.none)
+
+bool newLong = accepted and dirNew == 1 and barstate.isconfirmed
+bool newShort = accepted and dirNew == -1 and barstate.isconfirmed
+
+alertcondition(newLong, "LONG signal", 'LONG {{ticker}} {{interval}} | entry {{plot("Entry")}} | stop {{plot("Stop")}} | TP1 {{plot("TP1")}} | TP2 {{plot("TP2")}} | TP3 {{plot("TP3")}}')
+alertcondition(newShort, "SHORT signal", 'SHORT {{ticker}} {{interval}} | entry {{plot("Entry")}} | stop {{plot("Stop")}} | TP1 {{plot("TP1")}} | TP2 {{plot("TP2")}} | TP3 {{plot("TP3")}}')
+alertcondition(newLong or newShort, "LONG or SHORT signal", 'New signal on {{ticker}} {{interval}} | entry {{plot("Entry")}} | stop {{plot("Stop")}} | TP1 {{plot("TP1")}} | TP2 {{plot("TP2")}} | TP3 {{plot("TP3")}}')
+alertcondition(evTp1 and barstate.isconfirmed, "TP1 reached", 'TP1 reached on {{ticker}} {{interval}}')
+alertcondition(evTp2 and barstate.isconfirmed, "TP2 reached", 'TP2 reached on {{ticker}} {{interval}}')
+alertcondition(evTp3 and barstate.isconfirmed, "TP3 reached (trade complete)", 'TP3 reached on {{ticker}} {{interval}}, trade complete')
+alertcondition(evStop and barstate.isconfirmed, "Stop hit", 'Stop hit on {{ticker}} {{interval}}')
+alertcondition(evRev and barstate.isconfirmed, "Reversed by an opposite signal", 'Open trade on {{ticker}} {{interval}} reversed by an opposite signal')
 
 // ---------------------------------------------------------------- moving averages and dead zone
 // Drawing only: they do not change the signals, the alerts or the messages. Each line has its own

@@ -32,7 +32,10 @@ If you only want the channel pipeline: `signal-bot/` plus `pulse-signals.pine` t
 - **Stop to entry after TP1** (on by default): once TP1 is reached the stop moves to the entry. The tracking, the outcome results, the hit chances and the alert message follow this switch, and the message gets an editable statement after the leverage line (`Trailing Configuration: / Stop: Breakeven - / Trigger: Target (1)`). The wording could not be checked against any reader's documentation, so adjust it to what your alert reader expects and test it on paper first.
 - **Peak profit:** each trade gets a grey label at the best price it reached, and the panel shows the average peak over finished trades (a bar that hits the stop is not counted). Comparing it with the target distances shows whether TP2 / TP3 are realistic. Drawing only.
 - Also draws the 8 moving averages and the dead zone from `ma-dead-zone.pine` (drawing only, no effect on signals).
-- `alert()` sends the same message in the Cornix layout: create one alert on the indicator with the condition **Any alert() function call** and leave the message alone.
+- **Alerts** (two ways; use one per purpose or you are told twice, and set the frequency to *Once Per Bar Close*):
+  1. Condition **Any alert() function call**: the full multi-line signal message (the Cornix-style layout), for LONG and SHORT together. Leave the message field alone.
+  2. Conditions picked by name in the alert dialog: **LONG signal**, **SHORT signal**, **LONG or SHORT signal**, **TP1 reached**, **TP2 reached**, **TP3 reached (trade complete)**, **Stop hit** and **Reversed by an opposite signal**. This way LONG and SHORT can be separate alerts with their own notification or webhook. The signal alerts carry the plan (entry, stop, TP1-3) through hidden plots; the others are short notices. Every condition fires only on a closed bar.
+  If the alert goes to a channel that an auto-trading bot reads, send only the signal alerts there, not the TP / stop notices.
 - Differences from the bot: TradingView uses the full chart history while the bot uses the last `history` candles, so the supertrend can differ for a while; the bot only posts signals at most one candle old, which does not apply to a live chart; and the hit chance uses one chart instead of all coins.
 
 ## The toolbox: Algo Signals, Algo Structure, Algo Matrix
