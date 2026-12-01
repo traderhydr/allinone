@@ -169,6 +169,38 @@ class FetchHistoryTests(unittest.TestCase):
         self.assertEqual(len(fetch_history(Stuck(), "X", "15m", 100, sleep=lambda s: None)), 1)
 
 
+class MarginTests(unittest.TestCase):
+    def test_money_follows_margin_times_leverage(self):
+        from signal_bot.backtest import format_margin
+        mk = lambda net, t: TradeResult(1, t, t, net, net, (True, False, False), "stop")
+        s = summarize([mk(2, 1), mk(-1, 2), mk(-3, 3), mk(4, 4)], leverage=10)       # total +2 %, worst drawdown 4 %
+        text = format_margin([("1h", s, backtest.RunInfo())], margin=100, leverage=10)    # position 1000
+        self.assertIn("position 1000 USDT", text)
+        self.assertIn("total +20.00 USDT over 4 trades", text)                       # 1000 x 2 / 100
+        self.assertIn("avg +5.00 per trade", text)                                   # 1000 x 0.5 / 100
+        self.assertIn("+5.0% of margin per trade", text)
+        self.assertIn("worst drawdown -40.00 USDT", text)                            # 1000 x 4 / 100
+        self.assertIn("no finished trades", format_margin([("4h", {"n": 0}, backtest.RunInfo())], 100, 10))
+
+    def test_flag_adds_the_section_only_when_given(self):
+        import json, os, tempfile
+        from tests.helpers import random_walk
+
+        def fake_fetch(client, symbol, tf, bars, **kw):
+            return random_walk(bars, seed=3)
+        outputs = {}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+            json.dump({"pairs": [{"exchange": "binance", "symbol": "AAAUSDT"}], "strategy": {"sensitivity": 0.6}}, open(path, "w"))
+            for extra in ([], ["--margin", "50"]):
+                lines = []
+                with mock.patch.object(backtest, "fetch_history", fake_fetch):
+                    backtest.main(["--config", path, "--days", "60", "--timeframes", "1h"] + extra, out=lines.append)
+                outputs[bool(extra)] = "\n".join(lines)
+        self.assertNotIn("margin per trade", outputs[False])
+        self.assertIn("With 50 USDT margin per trade at 15x (position 750 USDT", outputs[True])
+
+
 class CliTests(unittest.TestCase):
     def test_report_for_two_timeframes(self):
         import json, os, tempfile

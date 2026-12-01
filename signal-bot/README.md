@@ -150,6 +150,8 @@ python3 -m signal_bot.backtest --config config.json --days 60 --timeframes 15m,1
 
 downloads real history (page by page, so it works for months), runs the **same rules as the live bot** over it and reports, per timeframe: trades, win rate, average net % per trade after fees and slippage, profit factor, total, max drawdown, how often TP1 / TP2 / TP3 were reached, and how many signals the rules skipped. Add `--per-symbol` to see each coin, `--symbols BTCUSDT,ETHUSDT` to test fewer, `--fee 0.05` (per side, %) and `--slippage 0.02` to match your costs, and `--split 50,30,20` for how the position is closed at TP1 / TP2 / TP3 (default thirds).
 
+Add `--margin 100` to see the totals in money for that margin per trade (position = margin x leverage): total, average per trade, and the worst drawdown in USDT.
+
 How to read it: ignore a timeframe with fewer than about 30 trades; if no timeframe makes money after costs the report says so; and remember it is one slice of the past. The stop is checked before the targets when a candle touches both (pessimistic), targets fill at their price, stops and reversals pay slippage, and an opposite signal closes the old trade at that candle's close. Run it on the server, where Binance is reachable.
 
 ## Optional trend and momentum confirmation

@@ -24,6 +24,10 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //
 //  Also draws the 4 WMAs and 4 EMAs (9, 20, 40, 200) and the 11:40-13:50 New York dead zone (drawing only).
 //
+//  Margin: enter a margin and the panel shows what the latest trade would return for each way it can end (stop,
+//  TP1 then the stop, TP2 then the stop, TP3) and what finished trades actually returned, in money and as a % of
+//  the margin. Position size = margin x leverage; the round-trip fee is subtracted; no slippage or funding.
+//
 //  Trade outcomes: each finished trade is labelled where it ended (TP3, stop, or reversed by an opposite
 //  signal) with its result. Results close the position in shares at TP1 / TP2 / TP3, subtract the round-trip
 //  fee and include no slippage; percent of position.
@@ -90,6 +94,9 @@ gHist = "Trade outcomes"
 showOutcome = input.bool(true, "Label each trade's outcome on the chart", group = gHist)
 split1      = input.float(33.3, "Share of the position closed at TP1 (%)", minval = 0, maxval = 100, step = 1, group = gHist)
 split2      = input.float(33.3, "Share closed at TP2 (%)", minval = 0, maxval = 100, step = 1, group = gHist, tooltip = "The rest closes at TP3 or at the stop. Results subtract the round-trip fee and include no slippage.")
+
+gMgn = "Margin"
+marginAmt = input.float(0.0, "Margin per trade (in the quote currency, e.g. USDT; 0 = off)", minval = 0, group = gMgn, tooltip = "Position size = margin x the leverage set under Message and display. With a margin entered, the panel shows what each way a trade can end would return, and what finished trades actually returned. Results subtract the round-trip fee and include no slippage or funding.")
 
 gMa = "Moving averages and dead zone"
 showWma     = input.bool(true, "Show the 4 WMAs (9, 20, 40, 200)", group = gMa)
@@ -191,6 +198,9 @@ var line lnT1 = na
 var line lnT2 = na
 var line lnT3 = na
 var float pkPrice = na
+var float totNet = 0.0
+var float lastNet = na
+var int nFin = 0
 var float tGross = 0.0
 var float tLeft = 1.0
 var label pkLbl = na
@@ -200,11 +210,19 @@ var int nPeak = 0
 float sp1w = math.min(split1, 100) / 100
 float sp2w = math.min(split2, 100 - math.min(split1, 100)) / 100
 
+// money for a result given in % of the position: margin x leverage x result
+moneyOf(float pct) =>
+    marginAmt * levX * pct / 100
+
+fmtMoney(float x) =>
+    (x >= 0 ? "+" : "-") + str.tostring(math.abs(x), "0.00") + " " + syminfo.currency
+
 // label where a finished trade ended, with its result in % of the position (after the round-trip fee)
 labelOutcome(int dir, float net, string why, float px) =>
     if showOutcome
         bool above = (dir == 1) == (net >= 0)
-        label.new(bar_index, px, why + (net >= 0 ? " +" : " ") + str.tostring(net, "0.00") + "%", style = above ? label.style_label_down : label.style_label_up, color = color.new(net >= 0 ? color.green : color.red, 30), textcolor = color.white, size = size.tiny)
+        string money = marginAmt > 0 ? " (" + fmtMoney(moneyOf(net)) + ")" : ""
+        label.new(bar_index, px, why + (net >= 0 ? " +" : " ") + str.tostring(net, "0.00") + "%" + money, style = above ? label.style_label_down : label.style_label_up, color = color.new(net >= 0 ? color.green : color.red, 30), textcolor = color.white, size = size.tiny)
 
 float atrV = ta.atr(atrLen)
 float u1 = lvlMode == "ATR" ? atrV * tp1a : close * tp1p / 100
@@ -225,6 +243,9 @@ if tOpen and bar_index > tBar
         sumPeak += tDir * (pkPrice - tEntry) / tEntry * 100
         nPeak += 1
         tGross += tLeft * tDir * (effSL - tEntry) / tEntry * 100
+        lastNet := tGross - feePct
+        totNet += lastNet
+        nFin += 1
         labelOutcome(tDir, tGross - feePct, "Stop" + (tH2 ? " after TP2" : tH1 ? " after TP1" : ""), effSL)
         tOpen := false
         closedNow := true
@@ -261,6 +282,9 @@ if tOpen and bar_index > tBar
             sumPeak += tDir * (pkPrice - tEntry) / tEntry * 100
             nPeak += 1
             tGross += tLeft * tDir * (tTP3 - tEntry) / tEntry * 100
+            lastNet := tGross - feePct
+            totNet += lastNet
+            nFin += 1
             labelOutcome(tDir, tGross - feePct, "TP3", tTP3)
             tOpen := false
             closedNow := true
@@ -298,6 +322,9 @@ bool skipped = dirNew != 0 and not accepted
 if accepted
     if tOpen  // an opposite signal: the old trade is left at this bar's close
         tGross += tLeft * tDir * (close - tEntry) / tEntry * 100
+        lastNet := tGross - feePct
+        totNet += lastNet
+        nFin += 1
         labelOutcome(tDir, tGross - feePct, "Reversed", close)
     tGross := 0.0
     tLeft := 1.0
@@ -363,7 +390,7 @@ if barstate.islast and showLines and not na(tEntry)
     array.push(lvlLabels, label.new(bar_index + 1, tTP2, "TP2 " + fmt(tTP2) + (showChance ? " · " + str.tostring(tC2) + "%" : "") + (tH2 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
     array.push(lvlLabels, label.new(bar_index + 1, tTP3, "TP3 " + fmt(tTP3) + (showChance ? " · " + str.tostring(tC3) + "%" : "") + (tH3 ? " hit" : ""), style = label.style_label_left, color = color.new(color.green, 0), textcolor = color.white, size = size.small))
 
-var table panel = table.new(position.top_right, 1, 3, bgcolor = color.new(color.black, 15), frame_color = color.new(color.gray, 40), frame_width = 1)
+var table panel = table.new(position.top_right, 1, 5, bgcolor = color.new(color.black, 15), frame_color = color.new(color.gray, 40), frame_width = 1)
 if barstate.islast and showPanel
     table.cell(panel, 0, 0, "Last signal, as posted", text_color = color.white, bgcolor = color.new(color.blue, 30), text_size = size.small)
     string age = na(lastMsgBar) ? "" : "\n(" + str.tostring(bar_index - lastMsgBar) + " bars ago" + (tOpen ? ", trade open)" : ", trade closed)")
@@ -371,6 +398,22 @@ if barstate.islast and showPanel
     if showPeak
         string pkStat = nPeak == 0 ? "Peak profit: no finished trades yet" : "Avg peak profit: +" + str.tostring(sumPeak / nPeak, "0.00") + "%" + (showLev ? " (+" + str.tostring(sumPeak / nPeak * levX, "0.0") + "% ROE)" : "") + " over " + str.tostring(nPeak) + " trades"
         table.cell(panel, 0, 2, pkStat, text_color = color.silver, text_halign = text.align_left, text_size = size.small)
+    if marginAmt > 0 and not na(tEntry)
+        // what each way the latest trade can end is worth, closing in the shares set under Trade outcomes
+        float sp3w = 1 - sp1w - sp2w
+        float pctTP1 = tDir * (tTP1 - tEntry) / tEntry * 100
+        float pctTP2 = tDir * (tTP2 - tEntry) / tEntry * 100
+        float pctTP3 = tDir * (tTP3 - tEntry) / tEntry * 100
+        float pctSL = tDir * (tSL - tEntry) / tEntry * 100
+        float gStop = pctSL
+        float gTp1 = sp1w * pctTP1 + (beAfterTP1 ? 0.0 : (1 - sp1w) * pctSL)
+        float gTp2 = sp1w * pctTP1 + sp2w * pctTP2 + (beAfterTP1 ? 0.0 : sp3w * pctSL)
+        float gTp3 = sp1w * pctTP1 + sp2w * pctTP2 + sp3w * pctTP3
+        string planTxt = "Margin " + str.tostring(marginAmt, "0.##") + " " + syminfo.currency + " x" + str.tostring(levX) + " = position " + str.tostring(marginAmt * levX, "0.##") + "\nIf it ends at the stop: " + fmtMoney(moneyOf(gStop - feePct)) + "\nTP1, then the stop: " + fmtMoney(moneyOf(gTp1 - feePct)) + "\nTP2, then the stop: " + fmtMoney(moneyOf(gTp2 - feePct)) + "\nTP3: " + fmtMoney(moneyOf(gTp3 - feePct))
+        table.cell(panel, 0, 3, planTxt, text_color = color.white, text_halign = text.align_left, text_size = size.small)
+    if marginAmt > 0
+        string resTxt = nFin == 0 ? "Finished trades: none yet" : "Last finished: " + fmtMoney(moneyOf(lastNet)) + " (" + (lastNet * levX >= 0 ? "+" : "") + str.tostring(lastNet * levX, "0.0") + "% of margin)\nAll " + str.tostring(nFin) + " finished: " + fmtMoney(moneyOf(totNet)) + " (" + (totNet * levX >= 0 ? "+" : "") + str.tostring(totNet * levX, "0.0") + "% of margin)"
+        table.cell(panel, 0, 4, resTxt, text_color = color.silver, text_halign = text.align_left, text_size = size.small)
 
 // ---------------------------------------------------------------- moving averages and dead zone
 // Drawing only: they do not change the signals, the alerts or the messages. Each line has its own

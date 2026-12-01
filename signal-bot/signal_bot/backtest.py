@@ -170,6 +170,21 @@ def format_report(rows: List[Tuple[str, Dict, RunInfo]], leverage: float) -> str
     return "\n".join(lines)
 
 
+def format_margin(rows: List[Tuple[str, Dict, RunInfo]], margin: float, leverage: float) -> str:
+    """What the totals mean in money for a margin per trade: position = margin x leverage."""
+    position = margin * leverage
+    lines = [f"With {margin:g} USDT margin per trade at {leverage:g}x (position {position:g} USDT; one trade at a time per coin):"]
+    for name, s, _ in rows:
+        if s["n"] == 0:
+            lines.append(f"  {name:<6} no finished trades")
+            continue
+        total, dd, avg = position * s["total_net"] / 100, position * s["max_dd"] / 100, position * s["avg_net"] / 100
+        pct = 100 * total / margin / s["n"]
+        lines.append(f"  {name:<6} total {total:+.2f} USDT over {s['n']} trades (avg {avg:+.2f} per trade, {pct:+.1f}% of margin per trade), "
+                     f"worst drawdown -{dd:.2f} USDT")
+    return "\n".join(lines)
+
+
 def main(argv: Optional[List[str]] = None, out: Callable[[str], None] = print) -> int:
     ap = argparse.ArgumentParser(prog="signal_bot.backtest", description="Backtest the bot's signals on real history, with fees")
     ap.add_argument("--config", default="config.json")
@@ -179,6 +194,7 @@ def main(argv: Optional[List[str]] = None, out: Callable[[str], None] = print) -
     ap.add_argument("--fee", type=float, default=None, help="taker fee per side in %% (default: half of round_trip_fee_pct)")
     ap.add_argument("--slippage", type=float, default=0.02, help="slippage per side in %% on the entry and on stops (default 0.02)")
     ap.add_argument("--split", default="33.3,33.3,33.4", help="%% of the position closed at TP1,TP2,TP3 (default thirds)")
+    ap.add_argument("--margin", type=float, default=0.0, help="margin per trade in USDT; adds the results in money (position = margin x leverage)")
     ap.add_argument("--per-symbol", action="store_true", help="also print every symbol, not just the totals per timeframe")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -239,6 +255,8 @@ def main(argv: Optional[List[str]] = None, out: Callable[[str], None] = print) -
     out("Rules as configured: repeat protection, cooldown, fee floor and liquidation skip. Per-trade figures are in % of the position;")
     out("'total%' and 'maxDD%' add up the trades in time order (each trade = 1 unit of position), not a compounded account.\n")
     out(format_report(summary_rows, lev))
+    if args.margin > 0:
+        out("\n" + format_margin(summary_rows, args.margin, lev))
     if args.per_symbol:
         for tf, rows in detail.items():
             out(f"\n{tf} by symbol")
