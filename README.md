@@ -1,26 +1,38 @@
-# Merged Algo
+# Algo toolkit
 
-A single TradingView indicator (Pine Script v5) combining:
+TradingView indicators (Pine Script v5) and a Telegram signal bot built from the strongest parts of a set of community scripts. Everything here is a compact rewrite, not a pasted copy.
 
-- **Signals and risk levels**: supertrend + SMA13 Buy/Sell, "Smart" tag (EMA200 trend and ADX not sideways), ATR stop with 1:1, 2:1 and 3:1 targets
-- **Daily levels**: settlement and ±0.5 / 0.7 / 1.0 SD bands from daily historical volatility, daily VWAP, EMA 200
-- **Dashboard**: multi-timeframe EMA200 trend and RSI table, plus position, market state, volatility, session and momentum
-- **Optional modules (off by default)**: CPR, MACD/RSI reversal signals and zones, pivot support/resistance, supply/demand zones, UT Bot trailing stop
-- **Alerts**: buy, sell, stop hit, strong reversal buy/sell
+**None of the Pine files has been compiled in TradingView, and the bot has not been run against the live exchanges or Telegram.** See [Known weaknesses](#known-weaknesses) before trusting any of it with money. Not financial advice.
 
-## Use
+## What is here
 
-1. Open the Pine Editor in TradingView.
-2. Paste the contents of `merged-algo.pine`.
-3. Click **Add to chart**.
+| File | What it is |
+|---|---|
+| `signal-bot/` | The Telegram bot: pulls candles from Binance / BloFin, runs the signal engine, posts to a channel in the Cornix layout. Includes `--check`, a dry run and a **backtester**. See `signal-bot/README.md`. |
+| `pulse-signals.pine` | The bot's signal engine and rules as a TradingView indicator, for comparing the chart with the channel. Same alert text as the bot. |
+| `algo-signals.pine` | The larger toolbox on the price chart: signals, levels, dashboard, divergence, QQE, Vix Fix, VWAP CCI, CPR. |
+| `algo-structure.pine` | Market structure on the price chart: BOS / CHoCH, order blocks, fair value gaps (also on a higher timeframe), liquidity, supply / demand, volume profile, previous day / week / month levels. |
+| `algo-matrix.pine` | A separate pane: the matrix candle oscillator, CCI support / resistance, overbought / oversold dots. |
+| `ma-dead-zone.pine` | 4 WMAs and 4 EMAs (9, 20, 40, 200) and the red 11:40 to 13:50 New York shading. No signals, no alerts. |
+| `merged-algo.pine` | An earlier, separate merged indicator (Diamond Algo / Binocular based). Not part of the rest. |
 
-## Status
+If you only want the channel pipeline: `signal-bot/` plus `pulse-signals.pine` to check it against the chart.
 
-Not yet compiled or backtested in TradingView. It is a chart-reading aid, not a tested strategy, and not financial advice.
+## Pulse Signals (the bot as an indicator)
 
-## Algo Signals, Algo Structure and Algo Matrix
+`pulse-signals.pine` follows the bot's rules: the same Infinity supertrend and Braid filter, the same ATR levels, the same repeat protection (a same-direction signal while a trade is open is ignored, an opposite one replaces it), optional cooldown, the same fee and liquidation skip rules, and the same defaults.
 
-Three companion indicators (Pine v5) that combine the strongest part of eight community scripts. They are compact rewrites, not pasted copies, and are split up to stay inside TradingView's drawing-object and compile-size limits. Add the first two to the price chart; `algo-matrix.pine` runs in its own pane below it.
+- Each message and each target label carries an estimated chance of reaching TP1 / TP2 / TP3 before the stop. The indicator uses only this chart's own finished trades; the bot pools all your coins, so the numbers differ.
+- **Skip rules:** a signal whose TP1 is closer than the round-trip fee, or whose stop lies past the estimated liquidation at the chosen leverage, is not taken. Turn on **Mark signals the bot would ignore** to see them.
+- **Confirmation** (off by default): only take signals that agree with the EMA trend, RSI, +DI/-DI and ADX, the same as the bot's `confirm` setting. Try it here first to see which signals would disappear.
+- **Peak profit:** each trade gets a grey label at the best price it reached, and the panel shows the average peak over finished trades (a bar that hits the stop is not counted). Comparing it with the target distances shows whether TP2 / TP3 are realistic. Drawing only.
+- Also draws the 8 moving averages and the dead zone from `ma-dead-zone.pine` (drawing only, no effect on signals).
+- `alert()` sends the same message in the Cornix layout: create one alert on the indicator with the condition **Any alert() function call** and leave the message alone.
+- Differences from the bot: TradingView uses the full chart history while the bot uses the last `history` candles, so the supertrend can differ for a while; the bot only posts signals at most one candle old, which does not apply to a live chart; and the hit chance uses one chart instead of all coins.
+
+## The toolbox: Algo Signals, Algo Structure, Algo Matrix
+
+Split into three scripts to stay inside TradingView's drawing-object and compile-size limits. Add the first two to the price chart; `algo-matrix.pine` runs in its own pane.
 
 | File | Part | Taken from |
 |---|---|---|
@@ -39,39 +51,30 @@ Three companion indicators (Pine v5) that combine the strongest part of eight co
 
 Not carried over: harmonic / zigzag tools, and the per-asset presets and webhook JSON from GG-SHOT.
 
-### Notes
+Notes:
 
 - Signal sensitivity follows Infinity Algo exactly: the supertrend band is `sensitivity x 2 x (high - low)`, so the default of 6 is very wide. Lower it for more signals.
-- Trade levels default to ATR multiples (1 / 2 / 3, stop 1.5). Switch **Level mode** to Percent to use fixed percentages instead.
-- When a bar touches both the stop and a target, the stop is counted first.
-- Higher-timeframe gaps (default 4H) use only completed bars, so they do not repaint; a gap shows up on the first chart bar after the higher-timeframe bar that completed it. The setting is ignored if it is not above the chart timeframe.
-- The volume profile covers the last N bars and is redrawn on the latest bar. Its value area defaults to 70% (NOSTRADAMUS used 100%, which highlights every row).
-- Divergence compares price pivots with oscillator pivots, so a label appears `Pivot lookback right` bars after the pivot (it is not repainted, just late).
-- QQE, Vix Fix and VWAP CCI signals sit at the bottom / top edge of the chart pane so they do not collide with the BUY / SELL labels. Vix Fix marks capitulation lows (long only), as in the original. VWAP CCI fires long when it crosses back above -200 and short when it crosses below +200. All three are on by default and can be switched off.
-- Labels on the latest trade show return on margin at the **Leverage** input (default 15x), plus an estimated liquidation level and a `PAST LIQ` flag when the stop is beyond it. This is label-only; it does not change any order or setting on an exchange.
-- The dashboard's TP1 rate is trades that reached TP1 divided by closed trades. It is a chart-reading aid, not a backtest.
-
-### Status
-
-Not compiled or run in TradingView, and not backtested. Expect to fix small compile errors on first paste. Not financial advice.
-
-## Pulse Signals (the bot as a TradingView indicator)
-
-`pulse-signals.pine` is the signal engine and rules of `signal-bot/` as a compact indicator: the same Infinity supertrend and Braid filter, the same ATR levels, the same repeat protection (a same-direction signal while a trade is open is ignored, an opposite one replaces it) and optional cooldown, with the same defaults. Use it to compare the chart with what the bot posts to the channel.
-
-- Each message, and each target label, carries an estimated chance of reaching TP1 / TP2 / TP3 before the stop. The indicator uses only this chart's own finished trades (the bot pools all your coins), so the numbers differ from the bot's.
-- **Confirmation** (off by default): tick *Require trend and momentum confirmation* to take only signals that agree with the EMA trend, RSI, +DI/-DI and ADX, the same as the bot's `confirm` setting. Use it to see which signals would disappear before changing the bot.
-- It also draws the 4 WMAs and 4 EMAs (9, 20, 40, 200) and the red 11:40 to 13:50 New York dead zone from `ma-dead-zone.pine`. This is drawing only: it does not filter signals, and it adds no alerts. Each line has a title ("WMA 9", "EMA 200"...) so you can create alerts on crosses between them in TradingView.
-- **Peak profit**: each trade gets a grey label at the best price it reached (percent, plus return on margin when the leverage line is on), and the panel shows the average peak over finished trades. A bar that hits the stop is not counted (the stop is assumed to be hit first). It is drawing only; the bot does not post it. Comparing the average peak with the target distances shows whether TP2 and TP3 are realistic.
-- It draws only the signals the bot would post (`LONG` / `SHORT`), the entry, stop and targets, and a panel with the last signal exactly as it would appear in Telegram. Turn on **Mark signals the bot would ignore** to see the suppressed ones.
-- `alert()` sends the same message in the Cornix layout. Create one alert on the indicator with the condition **Any alert() function call**; leave the alert message as it is.
-- It is separate from `algo-signals.pine`, which is the larger toolbox (dashboard, divergence, QQE and so on) and does not apply the bot's repeat rules.
-- Differences from the bot: TradingView uses the full chart history while the bot uses the last 500 candles, so the supertrend can differ for a while; and the bot only posts signals that are at most one candle old, which does not apply to a live chart. Not compiled or backtested in TradingView.
+- Trade levels default to ATR multiples (1 / 2 / 3, stop 1.5); switch **Level mode** to Percent for fixed percentages. When a bar touches both the stop and a target, the stop is counted first.
+- Higher-timeframe gaps (default 4H) use only completed bars, so they do not repaint; a gap appears on the first chart bar after the higher-timeframe bar that completed it. Ignored if the setting is not above the chart timeframe.
+- The volume profile covers the last N bars and is redrawn on the latest bar; its value area defaults to 70% (NOSTRADAMUS used 100%, which highlights every row).
+- Divergence labels appear `Pivot lookback right` bars after the pivot (not repainted, just late).
+- QQE, Vix Fix and VWAP CCI signals sit at the bottom / top edge of the pane so they do not collide with the BUY / SELL labels.
+- Labels on the latest trade show return on margin at the **Leverage** input (default 15x), an estimated liquidation level and a `PAST LIQ` flag. Label-only.
+- The dashboard's TP1 rate is trades that reached TP1 divided by closed trades: a chart-reading aid, not a backtest.
 
 ## MA Dead Zone
 
-`ma-dead-zone.pine` draws 4 WMAs and 4 EMAs (periods 9, 20, 40, 200) and shades 11:40 to 13:50 New York time, Monday to Friday, red. It sends no signals or alerts; create alerts in TradingView on the crosses between the averages (each line has its own title, e.g. "WMA 9", "EMA 200"). Intraday charts only. Not compiled in TradingView.
+`ma-dead-zone.pine` draws the 8 averages and shades 11:40 to 13:50 New York time (the middle 130-minute block of the 9:30 to 16:00 session), Monday to Friday. It sends no signals or alerts; create alerts in TradingView on crosses between the averages (each line has its own title, e.g. "WMA 9"). Intraday charts only; on timeframes that do not line up with 11:40 / 13:50 the shading follows whole bars.
 
-## Telegram signal bot
+## Known weaknesses
 
-`signal-bot/` is a small Python program that fetches candles from Binance and BloFin, runs the Algo Signals engine and posts signals, targets and stops to a Telegram channel. See `signal-bot/README.md`.
+An honest list, most important first:
+
+1. **No evidence the signals make money.** Nothing has been tested on real market data. The bot ships a backtester (`python3 -m signal_bot.backtest`) that charges fees and slippage; on random data with no edge it correctly shows a small loss equal to the costs. Run it on your coins and timeframes before trading real money, and see whether the result survives costs.
+2. **Fees are tight against the targets.** On liquid coins at 15m, TP1 can be closer than the round-trip fee (about 0.10% on Binance futures at the usual taker rates; check your tier). The bot now skips such signals by default, but that also means 15m on BTC, BNB and TRX may produce almost nothing worth trading.
+3. **Not compiled in TradingView.** All five Pine files are syntax-checked only by eye and by a small script (balanced brackets, indentation). Expect to fix small compile errors on first paste, and send them back.
+4. **The bot has never run against the live Binance, BloFin or Telegram APIs from where it was written.** Response formats come from their documentation. `python3 -m signal_bot --check` verifies the real connection in a few seconds. BloFin history paging (used only by the backtester) is the least certain part.
+5. **Cornix behaviour is unverified.** I could not read its documentation. Extra lines after the leverage line (the hit chance), duplicate signals and opposite signals on an open pair are all things to test on a Cornix paper account first.
+6. **TradingView and bot signals can differ.** TradingView uses the whole chart history, the bot the last `history` candles; the supertrend band depends on its start. Compare a few signals.
+7. **The hit chance and liquidation figures are rough.** The hit chance blends a no-drift model with a small pooled sample. The liquidation price is an isolated-equivalent estimate; with cross margin the real one depends on your whole account.
+8. **The drawing-heavy scripts are heavy.** `algo-structure.pine` draws many boxes and lines; on long histories TradingView may drop the oldest.

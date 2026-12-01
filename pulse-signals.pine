@@ -30,6 +30,9 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //  on, return on margin), and the panel shows the average over finished trades. It measures how far a
 //  trade ran in your favour before it ended, which helps judge where the targets sit. Drawing only.
 //
+//  Skip rules, as in the bot: a signal whose TP1 is closer than the round-trip fee, or whose stop lies past the
+//  estimated liquidation at the chosen leverage, is not taken (it can be shown as an ignored signal).
+//
 //  Optional confirmation (off by default): a signal is only taken when the EMA trend, RSI side, +DI/-DI
 //  direction and ADX strength agree with it, the same conditions as the bot's "confirm" setting.
 //
@@ -71,6 +74,12 @@ tp2p       = input.float(3.0, "TP2 (%)", minval = 0.05, step = 0.1, group = gLvl
 tp3p       = input.float(5.0, "TP3 (%)", minval = 0.05, step = 0.1, group = gLvl)
 slp        = input.float(4.0, "Stop (%)", minval = 0.05, step = 0.1, group = gLvl)
 beAfterTP1 = input.bool(false, "Move stop to entry after TP1", group = gLvl)
+
+gRule = "Skip rules (same as the bot)"
+feePct      = input.float(0.10, "Round-trip fee (% of the position)", minval = 0, step = 0.01, group = gRule, tooltip = "Entry plus exit taker fees. Check your own fee tier.")
+minTp1Ratio = input.float(1.0, "Skip if TP1 is closer than this many round-trip fees (0 = off)", minval = 0, step = 0.5, group = gRule)
+skipLiq     = input.bool(true, "Skip if the stop is beyond the estimated liquidation", group = gRule, tooltip = "Uses the leverage below; ignored when the leverage line is switched off.")
+maintPct    = input.float(0.5, "Maintenance margin % (liquidation estimate)", minval = 0, maxval = 5, step = 0.1, group = gRule)
 
 gMa = "Moving averages and dead zone (from MA Dead Zone)"
 showWma     = input.bool(true, "Show the 4 WMAs (9, 20, 40, 200)", group = gMa)
@@ -247,7 +256,13 @@ int dirNew = rawBuy ? 1 : rawSell ? -1 : 0
 float slNew = close - dirNew * uS
 bool sameDir = tOpen and tDir == dirNew
 bool inCooldown = not na(lastSigBar) and (bar_index - lastSigBar) < cooldownBars
-bool accepted = dirNew != 0 and not na(slNew) and not sameDir and not inCooldown
+// the bot also skips signals whose TP1 cannot pay the fees, or whose stop lies past the estimated liquidation
+float tp1Pct = math.abs(u1) / close * 100
+bool feeOk = minTp1Ratio <= 0 or tp1Pct >= minTp1Ratio * feePct
+float liqPx = close * (1 - dirNew * (1.0 / levX - maintPct / 100))
+bool stopPastLiq = dirNew == 1 ? slNew <= liqPx : slNew >= liqPx
+bool liqOk = not (showLev and skipLiq and stopPastLiq)
+bool accepted = dirNew != 0 and not na(slNew) and not sameDir and not inCooldown and feeOk and liqOk
 bool skipped = dirNew != 0 and not accepted
 
 if accepted
@@ -316,15 +331,24 @@ if barstate.islast and showPanel
 // ---------------------------------------------------------------- moving averages and dead zone
 // Drawing only: they do not change the signals, the alerts or the messages. Each line has its own
 // title so TradingView alerts on crosses between the averages can pick them.
-plot(showWma ? ta.wma(close, 9) : na, "WMA 9", color.blue, 1)
-plot(showWma ? ta.wma(close, 20) : na, "WMA 20", color.orange, 1)
-plot(showWma ? ta.wma(close, 40) : na, "WMA 40", color.green, 1)
-plot(showWma ? ta.wma(close, 200) : na, "WMA 200", color.purple, 2)
+wma9 = ta.wma(close, 9)
+wma20 = ta.wma(close, 20)
+wma40 = ta.wma(close, 40)
+wma200 = ta.wma(close, 200)
+ema9 = ta.ema(close, 9)
+ema20 = ta.ema(close, 20)
+ema40 = ta.ema(close, 40)
+ema200 = ta.ema(close, 200)
 
-plot(showEma ? ta.ema(close, 9) : na, "EMA 9", color.aqua, 1)
-plot(showEma ? ta.ema(close, 20) : na, "EMA 20", color.red, 1)
-plot(showEma ? ta.ema(close, 40) : na, "EMA 40", color.lime, 1)
-plot(showEma ? ta.ema(close, 200) : na, "EMA 200", color.fuchsia, 2)
+plot(showWma ? wma9 : na, "WMA 9", color.blue, 1)
+plot(showWma ? wma20 : na, "WMA 20", color.orange, 1)
+plot(showWma ? wma40 : na, "WMA 40", color.green, 1)
+plot(showWma ? wma200 : na, "WMA 200", color.purple, 2)
+
+plot(showEma ? ema9 : na, "EMA 9", color.aqua, 1)
+plot(showEma ? ema20 : na, "EMA 20", color.red, 1)
+plot(showEma ? ema40 : na, "EMA 40", color.lime, 1)
+plot(showEma ? ema200 : na, "EMA 200", color.fuchsia, 2)
 
 // 11:40 to 13:50 New York time, Monday to Friday (days 2 to 6 in Pine session strings)
 inZone = timeframe.isintraday and not na(time(timeframe.period, zoneSession + ":23456", zoneTz))
