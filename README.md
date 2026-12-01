@@ -1,6 +1,6 @@
 # Algo toolkit
 
-TradingView indicators (Pine Script v5) and a Telegram signal bot built from the strongest parts of a set of community scripts. Everything here is a compact rewrite, not a pasted copy.
+TradingView indicators (Pine Script; `pulse-signals.pine` is v6, the others are still v5) and a Telegram signal bot built from the strongest parts of a set of community scripts. Everything here is a compact rewrite, not a pasted copy.
 
 **None of the Pine files has been compiled in TradingView, and the bot has not been run against the live exchanges or Telegram.** See [Known weaknesses](#known-weaknesses) before trusting any of it with money. Not financial advice.
 
@@ -9,7 +9,7 @@ TradingView indicators (Pine Script v5) and a Telegram signal bot built from the
 | File | What it is |
 |---|---|
 | `signal-bot/` | The Telegram bot: pulls candles from Binance / BloFin, runs the signal engine, posts to a channel in the Cornix layout. Includes `--check`, a dry run and a **backtester**. See `signal-bot/README.md`. |
-| `pulse-signals.pine` | The bot's signal engine and rules as a TradingView indicator, for comparing the chart with the channel. Same alert text as the bot. |
+| `pulse-signals.pine` | The bot's signal engine and rules as a TradingView indicator (Pine v6), for comparing the chart with the channel. Same alert text as the bot. |
 | `algo-signals.pine` | The larger toolbox on the price chart: signals, levels, dashboard, divergence, QQE, Vix Fix, VWAP CCI, CPR. |
 | `algo-structure.pine` | Market structure on the price chart: BOS / CHoCH, order blocks, fair value gaps (also on a higher timeframe), liquidity, supply / demand, volume profile, previous day / week / month levels. |
 | `algo-matrix.pine` | A separate pane: the matrix candle oscillator, CCI support / resistance, overbought / oversold dots. |
@@ -20,10 +20,10 @@ If you only want the channel pipeline: `signal-bot/` plus `pulse-signals.pine` t
 
 ## Pulse Signals (the bot as an indicator)
 
-`pulse-signals.pine` follows the bot's rules: the same Infinity supertrend and Braid filter, the same ATR levels, the same repeat protection (a same-direction signal while a trade is open is ignored, an opposite one replaces it), optional cooldown, the same fee and liquidation skip rules, and the same defaults.
+`pulse-signals.pine` (Pine v6; it names no other script or product in its code or settings) follows the bot's rules: the same range supertrend and trend-expansion filter (shown as "Trend expansion filter" in the settings), the same ATR levels, the same repeat protection (a same-direction signal while a trade is open is ignored, an opposite one replaces it), optional cooldown, the same fee and liquidation skip rules, and the same defaults.
 
 - Each message and each target label carries an estimated chance of reaching TP1 / TP2 / TP3 before the stop. The indicator uses only this chart's own finished trades; the bot pools all your coins, so the numbers differ.
-- **Skip rules:** a signal whose TP1 is closer than the round-trip fee, or whose stop lies past the estimated liquidation at the chosen leverage, is not taken. Turn on **Mark signals the bot would ignore** to see them.
+- **Skip rules:** a signal whose TP1 is closer than the round-trip fee, or whose stop lies past the estimated liquidation at the chosen leverage, is not taken. Turn on **Mark ignored signals** to see them.
 - **Confirmation** (off by default): only take signals that agree with the EMA trend, RSI, +DI/-DI and ADX, the same as the bot's `confirm` setting. Try it here first to see which signals would disappear.
 - **Peak profit:** each trade gets a grey label at the best price it reached, and the panel shows the average peak over finished trades (a bar that hits the stop is not counted). Comparing it with the target distances shows whether TP2 / TP3 are realistic. Drawing only.
 - Also draws the 8 moving averages and the dead zone from `ma-dead-zone.pine` (drawing only, no effect on signals).

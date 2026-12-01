@@ -1,11 +1,10 @@
-//@version=5
+//@version=6
 indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_count = 500, max_bars_back = 500)
 
 // =====================================================================
 //  PULSE SIGNALS
-//  The signal engine and the rules of signal-bot/ (the Telegram bot) as a TradingView indicator,
-//  so the chart and the channel can be compared one-to-one, and alert() posts the same message
-//  in the Cornix layout:
+//  A signal and trade-planning indicator. It marks LONG / SHORT on closed candles, plans the entry, three
+//  targets and a stop for each, follows every trade bar by bar, and posts the plan as a multi-line alert:
 //
 //      #ARB/USDT
 //      SHORT
@@ -19,10 +18,9 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //      1) 0.16369
 //      Leverage: Cross (15x)
 //
-//  Rules, as in the bot: signals come from closed candles only; a signal in the same direction as the
-//  trade still open is ignored; an opposite signal replaces the open trade; an optional cooldown blocks
-//  signals for N bars after the previous one. A trade ends at TP3 or at the stop (the stop is checked
-//  first when a bar touches both).
+//  Rules: signals come from closed candles only; a signal in the same direction as the trade still open is
+//  ignored; an opposite signal replaces the open trade; an optional cooldown blocks signals for N bars after
+//  the previous one. A trade ends at TP3 or at the stop (the stop is checked first when a bar touches both).
 //
 //  Also draws the 4 WMAs and 4 EMAs (9, 20, 40, 200) and the 11:40-13:50 New York dead zone (drawing only).
 //
@@ -30,29 +28,28 @@ indicator("Pulse Signals", overlay = true, max_labels_count = 500, max_lines_cou
 //  on, return on margin), and the panel shows the average over finished trades. It measures how far a
 //  trade ran in your favour before it ended, which helps judge where the targets sit. Drawing only.
 //
-//  Skip rules, as in the bot: a signal whose TP1 is closer than the round-trip fee, or whose stop lies past the
+//  Skip rules: a signal whose TP1 is closer than the round-trip fee, or whose stop lies past the
 //  estimated liquidation at the chosen leverage, is not taken (it can be shown as an ignored signal).
 //
 //  Optional confirmation (off by default): a signal is only taken when the EMA trend, RSI side, +DI/-DI
-//  direction and ADX strength agree with it, the same conditions as the bot's "confirm" setting.
+//  direction and ADX strength agree with it.
 //
 //  Estimated hit chance: the message ends with "Est. hit chance: 60% / 43% / 33%", the estimated chance that
 //  TP1, TP2 and TP3 are reached before the stop. It blends a simple model (stop distance / (stop distance +
 //  target distance), i.e. no drift) with how this chart's own finished trades went, weighted by the
-//  "weight of the model" input. The bot pools the finished trades of all your coins; this chart uses only
-//  its own history, so the numbers differ. An estimate from a small sample, not a promise.
+//  "weight of the model" input. An estimate from a small sample, not a promise.
 //
 //  Alerts: create one alert on this indicator with the condition "Any alert() function call".
 // =====================================================================
 
 // ---------------------------------------------------------------- inputs
-gSig = "Signals (same defaults as the bot)"
+gSig = "Signals"
 sens         = input.float(6.0, "Sensitivity (0.5 - 10)", minval = 0.5, maxval = 10, step = 0.1, group = gSig)
-useBraid     = input.bool(true, "Braid filter", group = gSig)
-braidStr     = input.int(60, "Braid filter strength", minval = 1, group = gSig)
+useExpand     = input.bool(true, "Trend expansion filter", group = gSig)
+expStr     = input.int(60, "Trend expansion filter strength", minval = 1, group = gSig)
 cooldownBars = input.int(0, "Cooldown bars after a signal (0 = off)", minval = 0, group = gSig)
 
-gCon = "Confirmation (off by default, same as the bot)"
+gCon = "Confirmation (off by default)"
 useConfirm = input.bool(false, "Require trend and momentum confirmation", group = gCon, tooltip = "LONG needs: fast EMA above slow EMA, price above the long EMA, RSI above 50, +DI above -DI and ADX at or above the minimum. SHORT needs the mirror image.")
 cFast      = input.int(21, "Fast EMA", minval = 1, group = gCon)
 cSlow      = input.int(55, "Slow EMA", minval = 2, group = gCon)
@@ -75,13 +72,13 @@ tp3p       = input.float(5.0, "TP3 (%)", minval = 0.05, step = 0.1, group = gLvl
 slp        = input.float(4.0, "Stop (%)", minval = 0.05, step = 0.1, group = gLvl)
 beAfterTP1 = input.bool(false, "Move stop to entry after TP1", group = gLvl)
 
-gRule = "Skip rules (same as the bot)"
+gRule = "Skip rules"
 feePct      = input.float(0.10, "Round-trip fee (% of the position)", minval = 0, step = 0.01, group = gRule, tooltip = "Entry plus exit taker fees. Check your own fee tier.")
 minTp1Ratio = input.float(1.0, "Skip if TP1 is closer than this many round-trip fees (0 = off)", minval = 0, step = 0.5, group = gRule)
 skipLiq     = input.bool(true, "Skip if the stop is beyond the estimated liquidation", group = gRule, tooltip = "Uses the leverage below; ignored when the leverage line is switched off.")
 maintPct    = input.float(0.5, "Maintenance margin % (liquidation estimate)", minval = 0, maxval = 5, step = 0.1, group = gRule)
 
-gMa = "Moving averages and dead zone (from MA Dead Zone)"
+gMa = "Moving averages and dead zone"
 showWma     = input.bool(true, "Show the 4 WMAs (9, 20, 40, 200)", group = gMa)
 showEma     = input.bool(true, "Show the 4 EMAs (9, 20, 40, 200)", group = gMa)
 showZone    = input.bool(true, "Shade the midday dead zone", group = gMa)
@@ -97,11 +94,11 @@ levMode     = input.string("Cross", "Margin mode", options = ["Cross", "Isolated
 levX        = input.int(15, "Leverage (x)", minval = 1, maxval = 125, group = gMsg)
 showLines   = input.bool(true, "Draw entry / stop / targets", group = gMsg)
 showPanel   = input.bool(true, "Show the last signal as it would be posted", group = gMsg)
-showSkipped = input.bool(false, "Mark signals the bot would ignore", group = gMsg)
+showSkipped = input.bool(false, "Mark ignored signals", group = gMsg)
 showPeak    = input.bool(true, "Show peak profit labels and the average in the panel", group = gMsg)
 
 // ---------------------------------------------------------------- signal engine
-// Range supertrend from Infinity Algo: band half-width = factor * 2 * (high - low)
+// Range supertrend: band half-width = factor * 2 * (high - low)
 infSupertrend(float factor) =>
     rangec = 2 * (high - low)
     upperBand = close + factor * rangec
@@ -122,7 +119,7 @@ infSupertrend(float factor) =>
     superTrend := direction == -1 ? lowerBand : upperBand
     [superTrend, direction]
 
-mcginley(float src, int len) =>
+adaptiveMa(float src, int len) =>
     e = ta.ema(src, len)
     mg = 0.0
     mg := na(mg[1]) ? e : mg[1] + (src - mg[1]) / (len * math.pow(src / mg[1], 4))
@@ -132,15 +129,15 @@ mcginley(float src, int len) =>
 bull = ta.crossover(close, st)
 bear = ta.crossunder(close, st)
 
-ma01 = mcginley(close, 3)
-ma02 = mcginley(open, 7)
-ma03 = mcginley(close, 20)
-braidDif = math.max(ma01, ma02, ma03) - math.min(ma01, ma02, ma03)
-braidMin = ta.atr(14) * braidStr / 100
-braidUp = ma01 > ma02 and braidDif > braidMin
-braidDn = ma02 > ma01 and braidDif > braidMin
+maFast = adaptiveMa(close, 3)
+maMid = adaptiveMa(open, 7)
+maSlow = adaptiveMa(close, 20)
+expDif = math.max(maFast, maMid, maSlow) - math.min(maFast, maMid, maSlow)
+expMin = ta.atr(14) * expStr / 100
+expUp = maFast > maMid and expDif > expMin
+expDn = maMid > maFast and expDif > expMin
 
-// optional confirmation: the kind of trend / momentum agreement used by Trade Compass Pro [Leo]
+// optional confirmation: trend and momentum must agree with the signal
 cEmaF = ta.ema(close, cFast)
 cEmaS = ta.ema(close, cSlow)
 cEmaL = ta.ema(close, cLong)
@@ -149,8 +146,8 @@ cRsi = ta.rsi(close, cRsiLen)
 longOk = cEmaF > cEmaS and (not useLongEma or close > cEmaL) and cRsi > 50 and cDiP > cDiM and cAdx >= cAdxMin
 shortOk = cEmaF < cEmaS and (not useLongEma or close < cEmaL) and cRsi < 50 and cDiM > cDiP and cAdx >= cAdxMin
 
-rawBuy = bull and (not useBraid or braidUp) and (not useConfirm or longOk)
-rawSell = bear and (not useBraid or braidDn) and (not useConfirm or shortOk)
+rawBuy = bull and (not useExpand or expUp) and (not useConfirm or longOk)
+rawSell = bear and (not useExpand or expDn) and (not useConfirm or shortOk)
 
 // ---------------------------------------------------------------- trade state
 var bool tOpen = false
@@ -190,7 +187,7 @@ float u2 = lvlMode == "ATR" ? atrV * tp2a : close * tp2p / 100
 float u3 = lvlMode == "ATR" ? atrV * tp3a : close * tp3p / 100
 float uS = lvlMode == "ATR" ? atrV * sla : close * slp / 100
 
-// follow the open trade first (stop checked before targets), exactly as the bot does
+// follow the open trade first (the stop is checked before the targets)
 bool closedNow = false
 if tOpen and bar_index > tBar
     float effSL = beAfterTP1 and tH1 ? tEntry : tSL
@@ -235,7 +232,7 @@ if tOpen and bar_index > tBar
             tOpen := false
             closedNow := true
 
-// ---------------------------------------------------------------- message in the Cornix layout
+// ---------------------------------------------------------------- the alert message
 fmt(float x) =>
     x >= 1000 ? str.tostring(x, "#.##") : x >= 1 ? str.tostring(x, "#.####") : str.tostring(x, "#.########")
 
@@ -256,7 +253,7 @@ int dirNew = rawBuy ? 1 : rawSell ? -1 : 0
 float slNew = close - dirNew * uS
 bool sameDir = tOpen and tDir == dirNew
 bool inCooldown = not na(lastSigBar) and (bar_index - lastSigBar) < cooldownBars
-// the bot also skips signals whose TP1 cannot pay the fees, or whose stop lies past the estimated liquidation
+// skip signals whose TP1 cannot pay the fees, or whose stop lies past the estimated liquidation
 float tp1Pct = math.abs(u1) / close * 100
 bool feeOk = minTp1Ratio <= 0 or tp1Pct >= minTp1Ratio * feePct
 float liqPx = close * (1 - dirNew * (1.0 / levX - maintPct / 100))
@@ -351,5 +348,6 @@ plot(showEma ? ema40 : na, "EMA 40", color.lime, 1)
 plot(showEma ? ema200 : na, "EMA 200", color.fuchsia, 2)
 
 // 11:40 to 13:50 New York time, Monday to Friday (days 2 to 6 in Pine session strings)
-inZone = timeframe.isintraday and not na(time(timeframe.period, zoneSession + ":23456", zoneTz))
+zoneTime = time(timeframe.period, zoneSession + ":23456", zoneTz)
+inZone = timeframe.isintraday and not na(zoneTime)
 bgcolor(showZone and inZone ? zoneColor : na, title = "Dead zone")
